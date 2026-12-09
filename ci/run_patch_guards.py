@@ -88,6 +88,7 @@ GROUPS: Dict[str, Tuple[str, ...]] = {
         "extension-startup-gc",
         "fonts-ready-driver",
         "force-scope-access",
+        "force-scope-access-locators",
         "humanize",
         "idle-window-trim",
         "input-ack-backstop",
