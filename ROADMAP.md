@@ -21,9 +21,11 @@ One bullet per item being worked on: what changes and which issue owns it.
   of the random read-back
   ([#1134](https://github.com/daijro/camoucat/issues/1134),
   [per-context-patches.md](docs/per-context-patches.md#known-limitations)).
-- **Linux fonts for Firefox 161**: the Ubuntu 24.04 base misses the
-  `xfonts-scalable` families
-  ([#1148](https://github.com/daijro/camoucat/issues/1148)).
+- **Linux Type 1 fonts**: builds that still list the `xfonts-scalable`
+  families and builds that hide them disagree; the Ubuntu 24.04 base omits
+  Bitstream Charter and Courier 10 Pitch
+  ([#1148](https://github.com/daijro/camoucat/issues/1148),
+  [font-manifests.json](browser/scripts/data/font-manifests.json)).
 
 Further gaps recorded in [HOST-PARITY.md](docs/HOST-PARITY.md) (WebGL on host
 GPUs, CPU-shaped values such as `hardwareConcurrency`) need an issue before

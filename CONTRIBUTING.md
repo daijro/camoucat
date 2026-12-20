@@ -11,6 +11,9 @@ Thanks for your interest in contributing.
 
 Comment on an issue before you start work on it.
 
+Browser work is tracked in [ROADMAP.md](ROADMAP.md); every item links to its
+issue and a source.
+
 ## Setup
 
 The browser builds on Linux; the steps are in the
