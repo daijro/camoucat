@@ -13,7 +13,7 @@ why the upstream route_web_socket tests stay in ISOLATION_HANGS
 (ci/run_playwright.py): they assert working routing, not just a loud refusal.
 
 Run against a specific build:
-    CAMOUFOX_EXECUTABLE_PATH=/path/to/camoucat-bin python browser/tests/playwright/patches/route-web-socket-isolated.py
+    CAMOUCAT_EXECUTABLE_PATH=/path/to/camoucat-bin python browser/tests/playwright/patches/route-web-socket-isolated.py
 Against an unpackaged objdir build, run `make -C browser stage-fonts` first.
 
 What PASS means:

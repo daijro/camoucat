@@ -38,7 +38,7 @@ function hashConsoleMessage(params) {
   return params.location.lineNumber + ':' + params.location.columnNumber + ':' + params.location.url;
 }
 
-// Camoufox: Playwright implements route_web_socket() by replacing
+// Camoucat: Playwright implements route_web_socket() by replacing
 // window.WebSocket from an init script and exposing a '__pwWebSocketBinding'
 // in the default world (#775). Under world isolation that world is a sandbox
 // the page cannot see, so the mock lands where page script never looks and

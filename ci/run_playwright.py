@@ -92,12 +92,12 @@ ISOLATED_TIMEOUT = 90
 _NO_UPSTREAM_RERUNS = {"CI": ""}
 
 
-# Isolation hangs these, and no per-test timeout can bound it: pytest-timeout's
-# signal lands inside the sync API's greenlet dispatcher and wedges the process
-# (run 34799668707 sat for 1h50m); the thread method kills the whole group. So
-# they run in the main world and count as fallbacks; they pass there, so the
-# skiplist audit would reject them. Cause: route_web_socket()'s init script lands
-# in the sandbox (https://github.com/daijro/camoucat/issues/775).
+# These upstream modules need the main world: they assert that
+# route_web_socket() actually intercepts sockets, which cannot work under
+# isolation -- registration now fails fast with a clear protocol error, guarded
+# by route-web-socket-isolated. They run in the main world and count as
+# fallbacks; they pass there, so the skiplist audit would reject them. Cause and
+# the interim tier: https://github.com/daijro/camoucat/issues/775.
 ISOLATION_HANGS: Tuple[str, ...] = (
     "tests/async/test_route_web_socket.py",
     "tests/sync/test_route_web_socket.py",
