@@ -11,8 +11,8 @@ closed root, so a locator inside one matched nothing even with the flag on.
 
 FrameTree.js therefore installs a `shadowRoot` accessor on a named world's
 `Element.prototype` (its Xray expando) when the flag is on: the getter returns
-`shadowRootUnl`, falling back to the stock getter, and the setter forwards to
-the stock setter. The named sandbox itself keeps the extended page
+`shadowRootUnl` or null, never the page's waived spec accessor, and the setter
+forwards to the stock setter. The named sandbox itself keeps the extended page
 principal -- the utility world's injected code needs it (`set_content`'s
 `document` writes throw "The operation is insecure" from a system sandbox) --
 so the getter reaches `shadowRootUnl` by calling its native getter,
@@ -26,10 +26,10 @@ or the privileged property. This is a separate guard from
 through different accessors; a failure in one says nothing about the other.
 
 Run against a specific build:
-    CAMOUFOX_EXECUTABLE_PATH=/path/to/camoufox-bin python browser/tests/playwright/patches/force-scope-access-locators.py
-(without the env var it uses the camoufox-managed browser download.)
+    CAMOUCAT_EXECUTABLE_PATH=/path/to/camoucat-bin python browser/tests/playwright/patches/force-scope-access-locators.py
+(without the env var it uses the in-tree build.)
 Against an unpackaged objdir build, run `make -C browser stage-fonts` first: these launch
-through AsyncCamoufox, which sets FONTCONFIG_FILE, and a build with no bundled
+through AsyncCamoucat, which sets FONTCONFIG_FILE, and a build with no bundled
 fonts fails startup in a way that surfaces as a confusing TargetClosedError.
 
 What PASS means:
@@ -155,8 +155,8 @@ async def _run(force_scope_access: bool) -> bool:
             _check(
                 results,
                 "evaluate spec .shadowRoot still null",
-                await page.evaluate("document.querySelector('#host').shadowRoot"),
-                None,
+                await page.evaluate("document.querySelector('#host').shadowRoot === null"),
+                True,
             )
 
     return all(results.values())

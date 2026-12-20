@@ -761,10 +761,11 @@ class Frame {
     // directly. That getter is extracted in the master sandbox -- the
     // system-realm sandbox where evaluate() reads the property -- and a
     // native WebIDL getter carries no home realm, so calling it from chrome
-    // code presents the system principal to the gate. It falls back to the
-    // spec accessor when the privileged getter yields nothing, and the
-    // setter forwards to the stock setter. Named-world sandboxes are
-    // created fresh per call, so the accessor is installed once at creation.
+    // code presents the system principal to the gate. When that getter yields
+    // nothing there is no shadow root: falling back to the waived page object's
+    // spec `.shadowRoot` would let page script poison the answer. The setter
+    // forwards to the stock setter. Named-world sandboxes are created fresh
+    // per call, so the accessor is installed once at creation.
     if (name && forceScopeAccess) {
       const shadowRootUnlGetter = Cu.evalInSandbox(
         "Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRootUnl')?.get",
@@ -773,7 +774,7 @@ class Frame {
       Cu.exportFunction(
         target => {
           const element = Cu.waiveXrays(target);
-          return shadowRootUnlGetter?.call(element) ?? element.shadowRoot;
+          return shadowRootUnlGetter?.call(element) ?? null;
         },
         sandbox,
         {defineAs: '__camoufoxWaivedShadowRoot'},
