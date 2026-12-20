@@ -767,6 +767,12 @@ def test_media_codec_spoofing_answers_decoding_info():
         is_supported : patch.index("PDMFactorySupport::IsSupportedAsync(", is_supported)
     ]
     assert "SpoofedDecodeSupport(" in is_supported_body, why
+    # The asynchronous query carries the same fallback in its Map callback.
+    # Bound the search to this method's body, ending at the shared
+    # SpoofedDecodeSupport definition, so removing this fallback fails here.
+    is_supported_async = patch.index("PDMFactorySupport::IsSupportedAsync(")
+    is_supported_async_body = patch[is_supported_async:definition]
+    assert "SpoofedDecodeSupport(" in is_supported_async_body, why
     # The strict probe (cache off) consults the same scoped answer; its body
     # ends at the next file's diff header.
     strict = patch.index("PDMFactory::StrictSupportsAsync(")
