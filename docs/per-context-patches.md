@@ -9,14 +9,19 @@ for people working on the patches or driving the browser without a launcher.
 
 ## Native new tabs
 
-By default, clicking **+** or pressing **Ctrl+T** (**Cmd+T** on macOS) opens
-a tab in the default container, even in a window opened by a Playwright
-context. Set the boolean Firefox preference `camoucat.tabs.inheritContext`
-to `true` at launch to keep the selected tab's container. The new tab then
-belongs to the same Playwright context from its first request.
+Set the boolean Firefox preference `camoucat.tabs.inheritContext` to `true`
+to open new tabs in the selected tab's container when Firefox has no other
+container to use. This applies before the first request, whether you click
+**+**, press **Ctrl+T** (**Cmd+T** on macOS), double-click or middle-click
+empty tab strip space where supported, or open a tab with an explicit URL.
+The preference is off by default.
 
-The preference follows the selected tab in each window. It leaves
-`context.newPage()` and links opened by a page unchanged.
+An explicit container (including the default container) takes precedence,
+followed by the tab that opened the link. Otherwise the selection in the
+destination window determines the container. Switching tabs can therefore
+change which container the next tab uses. Restoring or moving an existing tab
+preserves its container. Playwright's `context.newPage()` still uses the
+requested context.
 
 ## The setters
 

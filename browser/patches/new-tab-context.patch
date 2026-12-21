@@ -1,29 +1,34 @@
-diff --git a/browser/modules/URILoadingHelper.sys.mjs b/browser/modules/URILoadingHelper.sys.mjs
-index 6f88bf6..ee744e8 100644
---- a/browser/modules/URILoadingHelper.sys.mjs
-+++ b/browser/modules/URILoadingHelper.sys.mjs
-@@ -846,6 +846,24 @@ export const URILoadingHelper = {
-    *                  ``forceForeground`` defaults to true.
-    */
-   openTrustedLinkIn(window, url, where, params = {}) {
-+    // An explicit openTab({ url: BROWSER_NEW_TAB_URL }) has the same URL and
-+    // resolver. Only inherit during Firefox's synchronous New Tab commands.
-+    const event = params.resolveOnNewTabCreated && window.event;
+diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/components/tabbrowser/Tabbrowser.sys.mjs
+index 430e1137a1..1a25209c97 100644
+--- a/browser/components/tabbrowser/Tabbrowser.sys.mjs
++++ b/browser/components/tabbrowser/Tabbrowser.sys.mjs
+@@ -3858,7 +3858,7 @@
+       triggeringPrincipal,
+       userContextId,
+       policyContainer,
+-      skipLoad = createLazyBrowser,
++      skipLoad,
+       insertTab = true,
+       globalHistoryOptions,
+       triggeringRemoteType,
+@@ -3911,6 +3911,20 @@
+       (openerBrowser && this.getTabForBrowser(openerBrowser)) ||
+       (relatedToCurrent && this.selectedTab) ||
+       null;
++
++    // Restoring or moving a tab explicitly skips the load. Choose a container
++    // for new tabs before applying the same default to lazy background tabs.
 +    if (
-+      event?.type == "command" &&
-+      (event.target.id == "cmd_newNavigatorTab" ||
-+        event.target.id == "cmd_newNavigatorTabNoEvent") &&
-+      params.userContextId == null &&
-+      !params.allowThirdPartyFixup &&
-+      (where == "tab" || where == "tabshifted") &&
-+      url == window.BROWSER_NEW_TAB_URL &&
++      userContextId == null &&
++      !openerTab &&
++      !skipLoad &&
 +      Services.prefs.getBoolPref("camoucat.tabs.inheritContext", false)
 +    ) {
-+      const id = window.gBrowser?.selectedTab?.userContextId;
-+      if (id) {
-+        params.userContextId = id;
-+      }
++      userContextId = this.selectedTab.userContextId;
 +    }
-     if (!params.triggeringPrincipal) {
-       params.triggeringPrincipal =
-         Services.scriptSecurityManager.getSystemPrincipal();
++    if (skipLoad === undefined) {
++      skipLoad = createLazyBrowser;
++    }
+
+     // When overflowing, new tabs are scrolled into view smoothly, which
+     // doesn't go well together with the width transition. So we skip the
