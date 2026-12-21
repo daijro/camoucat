@@ -1,8 +1,21 @@
 diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/components/tabbrowser/Tabbrowser.sys.mjs
-index 430e1137a1..1a25209c97 100644
+index 430e1137a1..e3fa21d228 100644
 --- a/browser/components/tabbrowser/Tabbrowser.sys.mjs
 +++ b/browser/components/tabbrowser/Tabbrowser.sys.mjs
-@@ -3858,7 +3858,7 @@
+@@ -741,6 +741,12 @@
+
+     if (openWindowInfo) {
+       userContextId = openWindowInfo.originAttributes.userContextId;
++    } else if (
++      !tabArgument &&
++      userContextId == null &&
++      extraOptions?.hasKey("inheritedUserContextId")
++    ) {
++      userContextId = extraOptions.getPropertyAsUint32("inheritedUserContextId");
+     }
+
+     let remoteTypeOptions = { window: this.documentGlobal, userContextId };
+@@ -3858,7 +3864,7 @@
        triggeringPrincipal,
        userContextId,
        policyContainer,
@@ -11,7 +24,7 @@ index 430e1137a1..1a25209c97 100644
        insertTab = true,
        globalHistoryOptions,
        triggeringRemoteType,
-@@ -3911,6 +3911,20 @@
+@@ -3911,6 +3917,20 @@
        (openerBrowser && this.getTabForBrowser(openerBrowser)) ||
        (relatedToCurrent && this.selectedTab) ||
        null;
@@ -22,7 +35,7 @@ index 430e1137a1..1a25209c97 100644
 +      userContextId == null &&
 +      !openerTab &&
 +      !skipLoad &&
-+      Services.prefs.getBoolPref("camoucat.tabs.inheritContext", false)
++      Services.prefs.getBoolPref("camoucat.inheritContext", false)
 +    ) {
 +      userContextId = this.selectedTab.userContextId;
 +    }
@@ -32,3 +45,62 @@ index 430e1137a1..1a25209c97 100644
 
      // When overflowing, new tabs are scrolled into view smoothly, which
      // doesn't go well together with the width transition. So we skip the
+diff --git a/browser/modules/BrowserWindowTracker.sys.mjs b/browser/modules/BrowserWindowTracker.sys.mjs
+index d90f63e373..146a60b621 100644
+--- a/browser/modules/BrowserWindowTracker.sys.mjs
++++ b/browser/modules/BrowserWindowTracker.sys.mjs
+@@ -371,6 +371,27 @@
+         Ci.nsISupportsString
+       );
+       args.data = loadURIString;
++
++      // Capture the selection before window startup can race a tab switch.
++      // Keep the two-argument startup path so multi-page homepages still work.
++      if (
++        !isPrivate &&
++        openerWindow?.gBrowser &&
++        Services.prefs.getBoolPref("camoucat.inheritContext", false) &&
++        !lazy.PrivateBrowsingUtils.isWindowPrivate(openerWindow)
++      ) {
++        const id = openerWindow.gBrowser.selectedTab?.userContextId;
++        if (id) {
++          const extra = Cc["@mozilla.org/hash-property-bag;1"].createInstance(
++            Ci.nsIWritablePropertyBag2
++          );
++          extra.setPropertyAsUint32("inheritedUserContextId", id);
++          const startup = Cc["@mozilla.org/array;1"].createInstance(Ci.nsIMutableArray);
++          startup.appendElement(args);
++          startup.appendElement(extra);
++          args = startup;
++        }
++      }
+     }
+
+     if (remote) {
+diff --git a/browser/modules/URILoadingHelper.sys.mjs b/browser/modules/URILoadingHelper.sys.mjs
+index 6f88bf621d..6a9c73e438 100644
+--- a/browser/modules/URILoadingHelper.sys.mjs
++++ b/browser/modules/URILoadingHelper.sys.mjs
+@@ -542,6 +542,22 @@
+       forceNonPrivate
+     );
+
++    // A window load needs its container before the principals are adjusted.
++    // The link's source can be a background tab in a different container.
++    if (
++      (!w || where == "window" || where == "chromeless") &&
++      userContextId == null &&
++      !params.private &&
++      Services.prefs.getBoolPref("camoucat.inheritContext", false) &&
++      !PrivateBrowsingUtils.isWindowPrivate(window)
++    ) {
++      const source = originPrincipal ?? triggeringPrincipal;
++      params.userContextId = source.isContentPrincipal
++        ? source.originAttributes.userContextId
++        : params.openerBrowser?.browsingContext?.originAttributes.userContextId ??
++          window.gBrowser?.selectedTab?.userContextId;
++    }
++
+     updatePrincipals(w, params);
+
+     if (where == "chromeless") {

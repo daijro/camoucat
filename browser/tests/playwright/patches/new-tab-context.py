@@ -1,10 +1,10 @@
-"""New tabs without a container can inherit the selected tab's container (#1232)."""
+"""New tabs and windows without a container can inherit the selected tab's container (#1232)."""
 
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from helpers import Marionette, free_port, marionette_args, marionette_env, resolve_binary
+from helpers import Marionette, PushSite, free_port, marionette_args, marionette_env, resolve_binary
 
 BROWSER_WINDOW = """
 const win = Array.from(Services.wm.getEnumerator("navigator:browser"))
@@ -72,6 +72,59 @@ def check_explicit_container_and_opener(chrome, root):
     opener.value.close()
 
 
+def check_windows(chrome, expected):
+    for action in (
+        'win.document.getElementById("cmd_newNavigator").doCommand();',
+        'win.openTrustedLinkIn("about:robots", "window");',
+    ):
+        with expected.expect_page(timeout=10000) as opened:
+            chrome.js(BROWSER_WINDOW + action)
+        opened.value.close()
+
+
+def check_window_link(chrome, page):
+    # Exercise the browser menu: a trusted link alone has no content principal.
+    with PushSite() as site:
+        try:
+            page.goto(site.url)
+            page.evaluate("""() => {
+                document.cookie = "account=source";
+                document.body.innerHTML = '<a href="/child">Open</a>';
+            }""")
+            chrome.js(BROWSER_WINDOW + """
+                const menu = win.document.getElementById("contentAreaContextMenu");
+                // Juggler can dismiss the popup before popupshown in headless mode.
+                menu.addEventListener("popupshowing", () => {
+                    win.document.getElementById("context-openlink").doCommand();
+                }, {once: true});
+            """)
+            with page.context.expect_page(timeout=10000) as opened:
+                page.locator("a").click(button="right")
+            child = opened.value
+            child.wait_for_url(site.url + "child", timeout=10000)
+            assert child.evaluate("document.cookie") == "account=source"
+            child.close()
+            with page.expect_popup(timeout=10000) as popup:
+                page.evaluate("() => { window.open('/popup', '_blank', 'width=420,height=320'); }")
+            popup.value.wait_for_url(site.url + "popup", timeout=10000)
+            assert popup.value.context == page.context
+            popup.value.close()
+        finally:
+            site.shutdown()
+
+
+def check_window_overrides(chrome, root):
+    with root.expect_page(timeout=10000) as explicit:
+        chrome.js(BROWSER_WINDOW + """
+            win.openTrustedLinkIn("about:robots", "window", {userContextId: 0});
+        """)
+    explicit.value.close()
+    with root.expect_page(timeout=10000) as private:
+        chrome.js(BROWSER_WINDOW + "win.OpenBrowserWindow({private: true});")
+    private.value.wait_for_url("about:privatebrowsing", timeout=10000)
+    private.value.close()
+
+
 def main():
     from playwright.sync_api import sync_playwright
 
@@ -90,16 +143,21 @@ def main():
             args=marionette_args(), env=marionette_env(),
         ) as root:
             context = root.browser.new_context(no_viewport=True)
-            context.new_page()
+            page = context.new_page()
             with closing(Marionette(port)) as chrome:
+                check_windows(chrome, root)
                 check_new_tabs(chrome, root)
-                chrome.js('Services.prefs.setBoolPref("camoucat.tabs.inheritContext", true);')
+                chrome.js('Services.prefs.setBoolPref("camoucat.inheritContext", true);')
+                check_windows(chrome, context)
+                check_window_link(chrome, page)
+                check_window_overrides(chrome, root)
                 check_new_tabs(chrome, context)
                 check_explicit_container_and_opener(chrome, root)
                 check_deferred_tabs(chrome)
-                chrome.js('Services.prefs.clearUserPref("camoucat.tabs.inheritContext");')
+                chrome.js('Services.prefs.clearUserPref("camoucat.inheritContext");')
+                check_windows(chrome, root)
                 check_new_tabs(chrome, root)
-    print("PASS: native new tabs inherit the selected context only when enabled")
+    print("PASS: new tabs and windows inherit the selected context only when enabled")
 
 
 if __name__ == "__main__":

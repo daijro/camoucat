@@ -7,21 +7,25 @@ sessions that do not correlate. The launchers use them through `NewContext()`
 [TypeScript](https://github.com/CamouBrowser/camoucore/blob/main/typescript/camoucat/docs/README.md#one-browser-many-identities)); this page is
 for people working on the patches or driving the browser without a launcher.
 
-## Native new tabs
+## New tabs and windows
 
-Set the boolean Firefox preference `camoucat.tabs.inheritContext` to `true`
-to open new tabs in the selected tab's container when Firefox has no other
-container to use. This applies before the first request, whether you click
-**+**, press **Ctrl+T** (**Cmd+T** on macOS), double-click or middle-click
-empty tab strip space where supported, or open a tab with an explicit URL.
-The preference is off by default.
+Set the boolean Firefox preference `camoucat.inheritContext` to `true` to
+keep new tabs and ordinary browser windows in the source container from
+their first request. The preference is off by default.
 
-An explicit container (including the default container) takes precedence,
-followed by the tab that opened the link. Otherwise the selection in the
-destination window determines the container. Switching tabs can therefore
-change which container the next tab uses. Restoring or moving an existing tab
-preserves its container. Playwright's `context.newPage()` still uses the
-requested context.
+- **New tab** and **New window** (**Ctrl+T** and **Ctrl+N**, or **Cmd+T** and
+  **Cmd+N** on macOS) use the selected tab's container. This also applies
+  when Firefox opens a tab from a double-click or middle-click on empty
+  tab strip space.
+- **Open Link in New Window** uses the container of the page with the link.
+  Specifying a URL alone does not select a different container.
+- An explicit container ID, including zero for the default container, takes
+  precedence. Firefox keeps the opener's container for page-created popups
+  and preserves the container of a tab being moved or restored.
+
+The preference does not assign a regular container to a private window.
+A window started without a source keeps Firefox's default behavior.
+Playwright's `context.newPage()` still uses the requested context.
 
 ## The setters
 
