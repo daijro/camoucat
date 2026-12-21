@@ -8,11 +8,21 @@ from helpers import Marionette, free_port, marionette_args, marionette_env, reso
 
 # The + button and the keyboard shortcut dispatch different commands.
 COMMANDS = ("cmd_newNavigatorTab", "cmd_newNavigatorTabNoEvent")
-OPEN_TAB = """
+BROWSER_WINDOW = """
 const win = Array.from(Services.wm.getEnumerator("navigator:browser"))
   .find(w => w.gBrowser.selectedTab.userContextId > 0);
-win.document.getElementById(arguments[0]).doCommand();
 """
+OPEN_TAB = BROWSER_WINDOW + "win.document.getElementById(arguments[0]).doCommand();"
+# Other destinations, ordinary links, clipboard loads and explicit containers
+# keep Firefox's choice even while a container tab is selected.
+OTHER_LOADS = (
+    'win.BrowserCommands.openTab({url: "about:robots"});',
+    'win.openTrustedLinkIn(win.BROWSER_NEW_TAB_URL, "tab");',
+    'win.openTrustedLinkIn(win.BROWSER_NEW_TAB_URL, "tab", '
+    '{allowThirdPartyFixup: true, resolveOnNewTabCreated() {}});',
+    'win.openTrustedLinkIn(win.BROWSER_NEW_TAB_URL, "tab", '
+    '{userContextId: 0, resolveOnNewTabCreated() {}});',
+)
 
 
 def check_commands(chrome, expected):
@@ -39,6 +49,12 @@ def main():
                 check_commands(chrome, root)
                 chrome.js('Services.prefs.setBoolPref("camoucat.tabs.inheritContext", true);')
                 check_commands(chrome, context)
+                for load in OTHER_LOADS:
+                    with root.expect_page(timeout=10000) as opened:
+                        chrome.js(BROWSER_WINDOW + load)
+                    opened.value.close()
+                chrome.js('Services.prefs.clearUserPref("camoucat.tabs.inheritContext");')
+                check_commands(chrome, root)
     print("PASS: native new tabs inherit the selected context only when enabled")
 
 
