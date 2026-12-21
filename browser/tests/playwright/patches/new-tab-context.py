@@ -13,9 +13,10 @@ const win = Array.from(Services.wm.getEnumerator("navigator:browser"))
   .find(w => w.gBrowser.selectedTab.userContextId > 0);
 """
 OPEN_TAB = BROWSER_WINDOW + "win.document.getElementById(arguments[0]).doCommand();"
-# Other destinations, ordinary links, clipboard loads and explicit containers
+# Explicit URLs, ordinary links, clipboard loads and explicit containers
 # keep Firefox's choice even while a container tab is selected.
 OTHER_LOADS = (
+    'win.BrowserCommands.openTab({url: win.BROWSER_NEW_TAB_URL});',
     'win.BrowserCommands.openTab({url: "about:robots"});',
     'win.openTrustedLinkIn(win.BROWSER_NEW_TAB_URL, "tab");',
     'win.openTrustedLinkIn(win.BROWSER_NEW_TAB_URL, "tab", '

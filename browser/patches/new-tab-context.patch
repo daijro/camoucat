@@ -1,15 +1,18 @@
 diff --git a/browser/modules/URILoadingHelper.sys.mjs b/browser/modules/URILoadingHelper.sys.mjs
-index 6f88bf6..814aa65 100644
+index 6f88bf6..ee744e8 100644
 --- a/browser/modules/URILoadingHelper.sys.mjs
 +++ b/browser/modules/URILoadingHelper.sys.mjs
-@@ -846,6 +846,21 @@ export const URILoadingHelper = {
+@@ -846,6 +846,24 @@ export const URILoadingHelper = {
     *                  ``forceForeground`` defaults to true.
     */
    openTrustedLinkIn(window, url, where, params = {}) {
-+    // BrowserCommands.openTab supplies the resolver for the New Tab notification.
-+    // Choose the container before openLinkIn sets up the load and creates the tab.
++    // An explicit openTab({ url: BROWSER_NEW_TAB_URL }) has the same URL and
++    // resolver. Only inherit during Firefox's synchronous New Tab commands.
++    const event = params.resolveOnNewTabCreated && window.event;
 +    if (
-+      params.resolveOnNewTabCreated &&
++      event?.type == "command" &&
++      (event.target.id == "cmd_newNavigatorTab" ||
++        event.target.id == "cmd_newNavigatorTabNoEvent") &&
 +      params.userContextId == null &&
 +      !params.allowThirdPartyFixup &&
 +      (where == "tab" || where == "tabshifted") &&
