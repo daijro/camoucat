@@ -19,6 +19,11 @@ Each guard belongs to one of three groups (`GROUPS` in
 
 A new guard must be added to a group; `ci/tests` fails until it is.
 
+Some guards need [`requirements.txt`](requirements.txt) (`pip install -r`) and
+Docker. `http3-socks5-udp` runs an HTTP/3 origin on this host and a relay in a
+container; `http3-https-record-socks5` and the guards built on it run theirs at an
+address that is not private, on a bridge network they create.
+
 ```bash
 python3 -m ci.run_patch_guards --binary /path/to/camoucat-bin
 python3 -m ci.run_patch_guards --binary /path/to/camoucat-bin --group automation
