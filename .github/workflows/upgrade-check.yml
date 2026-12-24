@@ -1,0 +1,33 @@
+name: Upgrade check
+
+# Reports in the job summary, weekly, which patches would not apply to the
+# current stable Firefox (browser/scripts/upgrade_check.py). It fails only when
+# it could not check, so it gates nothing. Dispatch it with `version` to check
+# another release.
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Firefox release to check (default the current stable one)
+        required: false
+
+permissions: {}
+
+jobs:
+  upgrade-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # the checkout
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          python3 browser/scripts/upgrade_check.py ${VERSION:+"$VERSION"} | tee -a "$GITHUB_STEP_SUMMARY"

@@ -17,6 +17,7 @@ import sys
 from dataclasses import dataclass
 
 from _mixin import (
+    PATCH_COMMAND,
     find_src_dir,
     get_moz_target,
     get_options,
@@ -105,11 +106,8 @@ class Patcher:
 
         # Apply patch interactively - don't capture stdout/stderr at all
         # This allows prompts to show immediately and user can respond
-        # --forward flag: skip patches that appear to be already applied
-        # --binary flag: preserve line endings (helps with CRLF vs LF differences)
-        # -l flag: ignore whitespace differences
         result = subprocess.run(
-            ['patch', '-p1', '--forward', '-l', '--binary', '-i', patch_file],
+            [*PATCH_COMMAND, patch_file],
             stdin=sys.stdin,
             stdout=sys.stdout,
             stderr=sys.stderr,

@@ -97,6 +97,12 @@ def list_patches(root_dir='../patches', suffix='*.patch'):
     return sorted(list_files(root_dir, suffix), key=os.path.basename)
 
 
+# --forward: skip patches that appear to be already applied
+# --binary: preserve line endings (helps with CRLF vs LF differences)
+# -l: ignore whitespace differences
+PATCH_COMMAND = ('patch', '-p1', '--forward', '-l', '--binary', '-i')
+
+
 def script_exit(statuscode):
     """Exit the script"""
     if (time.time() - start_time) > 60:
@@ -124,6 +130,7 @@ def run(cmd, exit_on_fail=True, do_print=True):
 
 
 __all__ = [
+    'PATCH_COMMAND',
     'get_moz_target',
     'list_patches',
     'mozilla_rust_version',

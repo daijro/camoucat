@@ -99,10 +99,13 @@ def _get_json(url):
         return json.load(resp)
 
 
+def release_tag(version):
+    return 'FIREFOX_' + version.replace('.', '_') + '_RELEASE'
+
+
 def release_commit(version):
     """The commit Mozilla released this Firefox from, by its release tag."""
-    tag = 'FIREFOX_' + version.replace('.', '_') + '_RELEASE'
-    obj = _get_json(f'https://api.github.com/repos/mozilla-firefox/firefox/git/ref/tags/{tag}')['object']
+    obj = _get_json(f'https://api.github.com/repos/mozilla-firefox/firefox/git/ref/tags/{release_tag(version)}')['object']
     if obj['type'] == 'tag':
         obj = _get_json(obj['url'])['object']
     return obj['sha']

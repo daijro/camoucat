@@ -429,6 +429,7 @@ check another release.
 | `<venv>/bin/python ci/check_wrapper.py [--launcher camoufox] [--npm-dir DIR]` | | An installed wrapper is camoucore's launcher (run outside the checkout) |
 | `python3 -m ci.check_no_driver` | | No launcher code in this repository, and no import of an unaliased `camoucat.<module>` |
 | `python3 -m ci.check_driver_ref --on-main` | | `ci/driver-ref` is empty or a full camoucore commit, as `main` requires |
+| `python3 browser/scripts/upgrade_check.py [version]` | | Which patches would not apply to another Firefox ([upgrade step](../docs/patch-upgrading-guide.md#step-1-bump-the-version-and-find-the-broken-patches)); [`upgrade-check.yml`](../.github/workflows/upgrade-check.yml) runs it weekly |
 | `python3 browser/scripts/fetch-ubo.py resolve` | | The uBlock Origin release a cut would bundle |
 | `make -C browser stage-ubo` | | Bundle it into your build tree's `dist/bin`, as packaging does |
 | `python3 -m pytest ci/tests -q` | | The pipeline's own tests |

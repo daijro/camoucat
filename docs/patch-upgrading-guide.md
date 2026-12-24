@@ -81,6 +81,17 @@ the patch.
 
 ### Step 1: Bump the Version and Find the Broken Patches
 
+To size the work first, list the patches that would not apply to a release. This
+takes seconds and needs no source tree; without a version it checks the current
+stable Firefox, as the weekly
+[`upgrade-check.yml`](../.github/workflows/upgrade-check.yml) does:
+
+```bash
+python3 scripts/upgrade_check.py 162.0.2
+```
+
+A patch it does not list can still fail to compile or no longer do its job.
+
 Update `version` and `release` in `browser/upstream.sh`, pin the PGO profiles
 Mozilla trained for that release and the Remote Settings collections a page can
 see of it, then:
