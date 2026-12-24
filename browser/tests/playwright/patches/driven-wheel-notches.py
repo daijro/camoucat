@@ -6,8 +6,9 @@ each notch as its own `wheel` event: deltaMode 1 (lines), deltaY 6,
 wheelDeltaY -120, then DOMMouseScroll with detail 3 and MozMousePixelScroll
 with detail 60 (three 20 px lines), and the scroller moves 120 px per notch.
 Measured with XTest button 5 on Xvfb (three runs,
-identical). docs/input-dispatch.md has the Windows measurement, which has the
-same shape.
+identical). The 20 px is the height of Noto Sans at 14px: an identity whose font
+list lacks it has another sans-serif, and DejaVu Sans gives 51 and 102.
+docs/input-dispatch.md has the Windows measurement, which has the same shape.
 
 macOS differs. A person's notched mouse on stock 159.0 gives one line a slow
 notch: deltaY 1, wheelDeltaY -48, DOMMouseScroll detail 1, MozMousePixelScroll
@@ -51,14 +52,20 @@ RECORD = """() => {
   for (const t of ['wheel', 'DOMMouseScroll', 'MozMousePixelScroll']) s.addEventListener(t, on);
 }"""
 
-# stock 158.0.1, GTK/X11, one notch
-NOTCH = [["wheel", 1, 0, 6, -120], ["DOMMouseScroll", 3], ["MozMousePixelScroll", 60]]
-NOTCH_PX = 120
+# One wheel line: the maximum height of the scroller's primary font
+# (ScrollContainerFrame::GetLineScrollAmount). A rendered line can be taller,
+# when that font lacks the text's glyphs.
+LINE_PX = """() => {
+  const c = document.createElement('canvas').getContext('2d');
+  c.font = getComputedStyle(document.getElementById('s')).font;
+  const { fontBoundingBoxAscent, fontBoundingBoxDescent } = c.measureText('');
+  return fontBoundingBoxAscent + fontBoundingBoxDescent;
+}"""
 
 
-def notched(n):
-    """One event carrying n notches: each field is n times one notch's."""
-    return [["wheel", 1, 0, 6 * n, -120 * n], ["DOMMouseScroll", 3 * n], ["MozMousePixelScroll", 60 * n]]
+def notched(n, line_px):
+    """Stock 158.0.1, GTK/X11: one event carrying n notches, each field n times one notch's."""
+    return [["wheel", 1, 0, 6 * n, -120 * n], ["DOMMouseScroll", 3 * n], ["MozMousePixelScroll", 3 * line_px * n]]
 
 
 def probe(binary, os, turns):
@@ -69,7 +76,7 @@ def probe(binary, os, turns):
         page.set_content(PAGE)
         page.mouse.move(190, 140)
         page.evaluate(RECORD)
-        out = {}
+        out = {"line_px": page.evaluate(LINE_PX)}
         for name, dy in turns:
             page.evaluate("() => { window.__events = []; document.getElementById('s').scrollTop = 0; }")
             page.mouse.wheel(0, dy)
@@ -113,13 +120,15 @@ def main() -> int:
         got = probe(binary, "linux", (("one", 100), ("three", 300), ("short", 30)))
         mac = probe(binary, "macos", (("slow", 16), ("turn", 100), ("long", 1000)))
     failures = mac_failures(mac)
+    line_px = got["line_px"]
     for name, notches in (("one", 1), ("three", 3), ("short", 1)):
         events, scrolled = got[name]
         shape = [e[:5] if e[0] == "wheel" else e for e in events]
-        if shape != notched(notches):
-            failures.append(f"mouse.wheel ({name}) delivered {shape}, expected {notched(notches)}")
-        if scrolled != NOTCH_PX * notches:
-            failures.append(f"mouse.wheel ({name}) scrolled {scrolled} px, stock {NOTCH_PX * notches}")
+        expected = notched(notches, line_px)
+        if shape != expected:
+            failures.append(f"mouse.wheel ({name}) delivered {shape}, expected {expected}")
+        if scrolled != 6 * line_px * notches:
+            failures.append(f"mouse.wheel ({name}) scrolled {scrolled} px, stock {6 * line_px * notches}")
     for failure in failures:
         print(f"FAIL: {failure}")
     if failures:
