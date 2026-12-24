@@ -15,8 +15,7 @@ of it.
 
 The guard runs an origin (HTTP/1.1 over TLS and HTTP/3 on one port), a DoH
 resolver that answers with an HTTPS record for it, and a SOCKS5 proxy that
-takes 50 ms each way, or for the comparisons of connections five times that,
-with Firefox's timers five times as long (SCALE). The origin is at an address of TEST-NET-3 on a docker
+takes 50 ms each way. The origin is at an address of TEST-NET-3 on a docker
 bridge of this host: Firefox opens no speculative or backup connection to a
 private address, with or without a proxy.
 
@@ -75,19 +74,6 @@ ZONE = "https-record.test"
 # One way, between the browser and the proxy. The round trip is twice the
 # time Firefox gives QUIC before it starts TCP.
 DELAY = 0.05
-# The connections an origin sees are compared with Firefox's timers and the
-# proxy's distance both SCALE times as long. The race is the same one, and a
-# busy machine does not decide it: at Firefox's own 50 ms, a handshake on
-# loopback that loses its CPU for that long gets a second TCP connection with
-# no proxy too.
-SCALE = 5
-TIMERS = {
-    "network.http.happy_eyeballs_connection_attempt_delay": 50 * SCALE,
-    "network.http.happy_eyeballs_resolution_delay": 25 * SCALE,
-    "network.dns.httpssvc.http3_fast_fallback_timeout": 50 * SCALE,
-    "network.http.http3.backup_timer_delay": 100 * SCALE,
-    "network.http.connection-retry-timeout": 250 * SCALE,
-}
 SLOW_ASSOCIATE = 1.0
 # How long the resolver takes to answer before its answers speed up, and how
 # many names are then looked up at once.
@@ -293,33 +279,31 @@ class Resolver:
 class DistantRelay(relayed.Relay):
     def datagram_received(self, data: bytes, addr: tuple) -> None:
         asyncio.get_running_loop().call_later(
-            self.proxy.delay,
-            lambda: self.transport.is_closing() or super(DistantRelay, self).datagram_received(data, addr))
+            DELAY, lambda: self.transport.is_closing() or super(DistantRelay, self).datagram_received(data, addr))
 
     def from_exit(self, data: bytes, addr: tuple) -> None:
-        asyncio.get_running_loop().call_later(self.proxy.delay, lambda: super(DistantRelay, self).from_exit(data, addr))
+        asyncio.get_running_loop().call_later(DELAY, lambda: super(DistantRelay, self).from_exit(data, addr))
 
 
 class DistantProxy(relayed.Socks5Proxy):
-    """The Alt-Svc guard's proxy, `delay` away: every reply, every byte it
+    """The Alt-Svc guard's proxy, DELAY away: every reply, every byte it
     pipes and every datagram takes that long each way. `associate` is how
     long it takes to grant a UDP ASSOCIATE, or a coroutine function the grant
     waits for. A `local` one has its endpoint on the browser's machine, which
     forwards to the exit: the greeting is answered at once, and everything
-    after it is `delay` away."""
+    after it is DELAY away."""
 
-    def __init__(self, associate: float = 0, local: bool = False, delay: float = DELAY) -> None:
+    def __init__(self, associate: float = 0, local: bool = False) -> None:
         super().__init__(ADDRESS)
         self.associate = associate
         self.local = local
-        self.delay = delay
         self.names = {}  # the names this proxy resolves, and their addresses
 
     async def handle(self, reader, writer) -> None:
         loop = asyncio.get_running_loop()
 
         async def reply(data: bytes) -> None:
-            await asyncio.sleep(2 * self.delay)
+            await asyncio.sleep(2 * DELAY)
             writer.write(data)
             await writer.drain()
 
@@ -341,10 +325,10 @@ class DistantProxy(relayed.Socks5Proxy):
             writing = asyncio.ensure_future(write())
             try:
                 while data := await src.read(65536):
-                    queue.put_nowait((loop.time() + self.delay, data))
+                    queue.put_nowait((loop.time() + DELAY, data))
             except (ConnectionError, OSError):
                 pass
-            queue.put_nowait((loop.time() + self.delay, b""))
+            queue.put_nowait((loop.time() + DELAY, b""))
             await writing
 
         _, count = await reader.readexactly(2)
@@ -357,12 +341,12 @@ class DistantProxy(relayed.Socks5Proxy):
         host, port = await relayed.read_addr(reader, atyp)
         if cmd == 1:
             self.connects.append((atyp, host, port))
-            await asyncio.sleep(self.delay)
+            await asyncio.sleep(DELAY)
             up_reader, up_writer = await asyncio.open_connection(self.names.get(host, host), port)
             # What the browser sent behind the request is not kept waiting
             # for the reply.
             up = asyncio.ensure_future(delayed(reader, up_writer))
-            await asyncio.sleep(self.delay)
+            await asyncio.sleep(DELAY)
             writer.write(b"\x05\x00\x00\x01" + bytes(6))
             await asyncio.gather(up, delayed(up_reader, writer))
             return
@@ -410,7 +394,7 @@ async def main() -> int:
             return o
 
     async def launch(resolver: Resolver, proxy: DistantProxy = None, optimistic: bool = False, addons: bool = True,
-                     happy: bool = True, timers: dict = {}):
+                     happy: bool = True):
         port = free_port()
         browser = await AsyncCamoucat(
             headless=True, executable_path=str(resolve_binary()), geoip=False, i_know_what_im_doing=True,
@@ -421,7 +405,11 @@ async def main() -> int:
                 "network.trr.confirmationNS": "skip", "network.trr.useGET": False,
                 "network.http.http3.disable_when_third_party_roots_found": False, "marionette.port": port,
                 "network.proxy.socks5_optimistic_data": optimistic,
-                "network.http.happy_eyeballs_enabled": happy, **timers},
+                "network.http.happy_eyeballs_enabled": happy,
+                # uBlock Origin sets this once it has started. A page that opens
+                # sooner gets a speculative second connection to its first
+                # origin, so the visits would differ by who started first.
+                "network.http.speculative-parallel-limit": 0},
         ).__aenter__()
         def trust_authority() -> None:
             marionette = Marionette(port)
@@ -447,7 +435,7 @@ async def main() -> int:
         resolver.http2 = True
         first = await origin(resolver, deaf)
         origins = [first, await origin(resolver, deaf, first.name if hung_up else None), await origin(resolver, deaf)]
-        browser = await launch(resolver, proxy, optimistic, happy=happy, timers=TIMERS)
+        browser = await launch(resolver, proxy, optimistic, happy=happy)
         page = await (await browser.new_context()).new_page()
         try:
             await page.goto(origins[0].url)
@@ -562,20 +550,18 @@ async def main() -> int:
             for optimistic in (False, True):
                 how = "with network.proxy.socks5_optimistic_data" if optimistic else "behind the proxy"
                 checks.append((f"{what}, {how}: each origin sees the connections it sees with no proxy",
-                               (seen := await visit(deaf, DistantProxy(delay=SCALE * DELAY), optimistic,
-                                                    happy=happy)) == direct, seen))
+                               (seen := await visit(deaf, DistantProxy(), optimistic, happy=happy)) == direct, seen))
             if not deaf:
                 checks.append((f"{what}, a proxy slow to grant the association: the same connections",
-                               (seen := await visit(
-                                   deaf, DistantProxy(associate=SLOW_ASSOCIATE, delay=SCALE * DELAY), True,
-                                   happy=happy)) == direct, seen))
+                               (seen := await visit(deaf, DistantProxy(associate=SLOW_ASSOCIATE), True,
+                                                    happy=happy)) == direct, seen))
         direct = await visit(True, hung_up=True)
         checks.append(("an origin deaf to QUIC, after the resolver hangs up, no proxy: the requests are carried "
                        "over TCP (the guard's reference)",
                        all(o["tcp carried requests"] and o["quic tried"] for o in direct), direct))
         checks.append(("an origin deaf to QUIC, after the resolver hangs up on a page that learned its answers "
                        "are fast, behind the proxy: the same connections",
-                       (seen := await visit(True, DistantProxy(delay=SCALE * DELAY), hung_up=True)) == direct, seen))
+                       (seen := await visit(True, DistantProxy(), hung_up=True)) == direct, seen))
         checks.append(("answers that speed up while a QUIC connection waits for its association: no TCP "
                        "connection is started meanwhile",
                        (seen := await answers_speed_up()) == {"tcp before the association": 0,
