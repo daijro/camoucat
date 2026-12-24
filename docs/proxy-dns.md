@@ -125,14 +125,14 @@ first reads; what follows it is the ServerHello.
 - **The origin receives the bytes it receives today.** The ClientHello is
   NSS's, written as NSS writes it with no proxy. On the hop to the proxy the
   request and the ClientHello are separate writes on a socket with Nagle's
-  algorithm off, so separate segments. The origin sees neither: the exit's own
+  algorithm off. The origin sees nothing of how they are segmented: the exit's own
   TCP stack segments what the exit writes.
 - **A refused CONNECT is the error it is without the pref**
   (`NS_ERROR_CONNECTION_REFUSED` and the others of RFC 1928 §6). The bytes
   sent ahead went nowhere. It is asked fewer times, though: a refusal met
   while connecting is retried by the connection attempt itself, and this one
-  arrives after it (one navigation to a refusing destination: 5 CONNECTs
-  without the pref, 3 with).
+  arrives after it (one navigation to a refusing destination: 2 CONNECTs
+  without the pref, 1 with).
 - **The connection counts as made earlier.** Resource Timing's `connectEnd`
   is when the request was sent, and the exit's handshake with the destination
   is inside the TLS time that follows. What runs only while connecting stops

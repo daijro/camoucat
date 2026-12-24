@@ -296,7 +296,7 @@ async def run(mode: str, optimistic: bool, host: str, tls: ssl.SSLContext) -> di
                 seen["discarded"] = "loaded"
             except Exception as error:  # noqa: BLE001
                 seen["discarded"] = error_code(error)
-            seen["discarded_seconds"] = round(time.monotonic() - started)
+            seen["discarded_seconds"] = time.monotonic() - started
 
     seen.update(atyps={c["atyp"] for c in proxy.connects if c["port"] in proxy.origins}, tls=proxy.to(page_origin.port) + proxy.to(other.port),
                 plain=proxy.to(plain.port), refusals=proxy.to(refused.port), discards=proxy.to(discarded.port))
@@ -345,7 +345,7 @@ async def main() -> int:
             (f"[{given}] a proxy that discards the early bytes leaves the handshake waiting, and nothing is retried without them",
              on["discarded"] != "loaded" and on["discarded_seconds"] >= TLS_TIMEOUT_SECONDS
              and bool(on["discards"]) and all(c["early"] for c in on["discards"]),
-             (on["discarded"], on["discarded_seconds"], len(on["discards"]))),
+             (on["discarded"], round(on["discarded_seconds"], 1), len(on["discards"]))),
         ]
         # Compared within a mode: a connection by name carries the name, one by address does not.
         both = (hellos[:1], [c["hello"] for c in off["tls"]][:1])

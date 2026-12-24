@@ -104,6 +104,7 @@ async def main() -> int:
     address = site.record.PublicAddress()
     network = site.Network(cert, key, site.NEAR)
     proxy = site.record.DistantProxy(local=True)
+    quic = None
     try:
         await network.start()
         network.resolver.ports.update({name: network.site.port for name in LATER})
@@ -140,7 +141,8 @@ async def main() -> int:
         finally:
             await browser.close()
     finally:
-        quic.close()
+        if quic:
+            quic.close()
         network.close()
         proxy.close()
         address.close()

@@ -170,7 +170,11 @@ class Origin:
         self._quic.datagram_received = record
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(self._cert, self._key)
-        self._tcp = await asyncio.start_server(self._serve_tcp, self.host, self.port, ssl=tls)
+        try:
+            self._tcp = await asyncio.start_server(self._serve_tcp, self.host, self.port, ssl=tls)
+        except OSError:
+            self._quic.close()
+            raise
 
     async def _serve_tcp(self, reader, writer) -> None:
         try:
@@ -497,6 +501,9 @@ async def main() -> int:
     direct_sources = list(direct_origin.datagrams)
     checks.append(("with no proxy the origin is reached over HTTP/3 (the guard's reference)",
                    "h3" in direct_seen and len(direct_sources) >= 1, direct_seen))
+    if not checks[0][1]:
+        print(f"  FAIL  {checks[0][0]}  {json.dumps(direct_seen)}: nothing to compare with")
+        return 1
 
     # A SOCKS5 launch proxy, given addresses.
     relayed_origin, second_origin, wt_origin = await origin(), await origin(), await origin()
