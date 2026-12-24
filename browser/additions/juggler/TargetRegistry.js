@@ -363,7 +363,20 @@ export class TargetRegistry {
 
     const domWindowTabListeners = new Map();
 
-    const onOpenWindow = async (appWindow) => {
+    const registerWindow = (appWindow, domWindow) => {
+      // Dialogs and other chrome windows have no tabs.
+      if (!domWindow.gBrowser)
+        return;
+      const tabContainer = domWindow.gBrowser.tabContainer;
+      domWindowTabListeners.set(domWindow, [
+        helper.addEventListener(tabContainer, 'TabOpen', event => onTabOpenListener(appWindow, domWindow, event)),
+        helper.addEventListener(tabContainer, 'TabClose', onTabCloseListener),
+      ]);
+      for (const tab of domWindow.gBrowser.tabs)
+        onTabOpenListener(appWindow, domWindow, { target: tab });
+    };
+
+    const onOpenWindow = (appWindow) => {
       let domWindow;
       if (appWindow instanceof Ci.nsIAppWindow) {
         domWindow = appWindow.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIDOMWindowInternal || Ci.nsIDOMWindow);
@@ -377,41 +390,25 @@ export class TargetRegistry {
       // pages onto a refresh timer that doubles each tick and stops after 600s, so
       // anything awaiting a frame, such as Playwright's mouse.wheel, hangs (#804).
       domWindow.browsingContext.forceAppWindowActive = true;
-      // In persistent mode, window might be opened long ago and might be
-      // already initialized.
-      //
-      // In this case, we want to keep this callback synchronous so that we will call
-      // `onTabOpenListener` synchronously and before the sync IPc message `juggler:content-ready`.
-      if (domWindow.document.readyState === 'uninitialized' || domWindow.document.readyState === 'loading') {
-        // For non-initialized windows, DOMContentLoaded initializes gBrowser
-        // and starts tab loading (see //browser/base/content/browser.js), so we
-        // are guaranteed to call `onTabOpenListener` before the sync IPC message
-        // `juggler:content-ready`.
-        await helper.awaitEvent(domWindow, 'DOMContentLoaded');
-      }
-
-      // Firefox 150+: chrome window may report readyState=complete before
-      // gBrowser is populated. Wait for it if missing.
-      if (!domWindow.gBrowser) {
-        await new Promise((resolve, reject) => {
-          const start = Date.now();
-          const tick = () => {
-            if (domWindow.gBrowser) return resolve();
-            if (Date.now() - start > 15000) return reject(new Error('gBrowser never populated'));
-            domWindow.setTimeout(tick, 50);
-          };
-          tick();
-        });
-      }
-      if (!domWindow.gBrowser)
+      // A new window still holds its uncommitted about:blank, which reports
+      // 'complete'. The browser's DOMContentLoaded listener creates gBrowser and
+      // the first tab, and a window.open() popup's first request can follow as
+      // soon as the event loop turns, so its pages are registered in that same
+      // dispatch. The system group runs after the browser's listener, which is
+      // added after this one. A frame's DOMContentLoaded bubbles here too.
+      const document = domWindow.document;
+      if (document.readyState !== 'uninitialized' && document.readyState !== 'loading' && !document.isUncommittedInitialDocument) {
+        registerWindow(appWindow, domWindow);
         return;
-      const tabContainer = domWindow.gBrowser.tabContainer;
-      domWindowTabListeners.set(domWindow, [
-        helper.addEventListener(tabContainer, 'TabOpen', event => onTabOpenListener(appWindow, domWindow, event)),
-        helper.addEventListener(tabContainer, 'TabClose', onTabCloseListener),
-      ]);
-      for (const tab of domWindow.gBrowser.tabs)
-        onTabOpenListener(appWindow, domWindow, { target: tab });
+      }
+      const options = { mozSystemGroup: true };
+      const onLoaded = event => {
+        if (event.target !== domWindow.document)
+          return;
+        domWindow.removeEventListener('DOMContentLoaded', onLoaded, options);
+        registerWindow(appWindow, domWindow);
+      };
+      domWindow.addEventListener('DOMContentLoaded', onLoaded, options);
     };
 
     const onCloseWindow = window => {
