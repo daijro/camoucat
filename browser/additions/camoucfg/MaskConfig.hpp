@@ -622,26 +622,38 @@ inline T MParamGL(uint32_t pname, T defaultValue, bool isWebGL2) {
   return defaultValue;
 }
 
+// The webGl[2]:shaderPrecisionFormats entry for a shader and precision type, or
+// nullopt. Parsed once: formatting the pair into its "35633,36338" key on every
+// call made getShaderPrecisionFormat take 3.5x as long as stock's from script.
 inline std::optional<std::array<int32_t, 3UL>> MShaderData(
     uint32_t shaderType, uint32_t precisionType, bool isWebGL2) {
-  std::string valueName =
-      std::to_string(shaderType) + "," + std::to_string(precisionType);
-  if (const auto* value =
-          FindNested(isWebGL2 ? "webGl2:shaderPrecisionFormats"
-                              : "webGl:shaderPrecisionFormats",
-                     valueName)) {
-    // Convert {rangeMin: int, rangeMax: int, precision: int} to array
-    const auto& data = *value;
-    // Assert rangeMin, rangeMax, and precision are present
-    if (!data.contains("rangeMin") || !data.contains("rangeMax") ||
-        !data.contains("precision")) {
-      return std::nullopt;
+  constexpr uint32_t kFragmentShader = 0x8B30;  // then VERTEX_SHADER
+  constexpr uint32_t kLowFloat = 0x8DF0;        // ... HIGH_INT, six in a row
+  constexpr uint32_t kPrecisions = 6;
+  using Table = std::array<std::optional<std::array<int32_t, 3UL>>, 2 * kPrecisions>;
+  const auto parse = [](std::string_view domain) {
+    Table table;
+    for (uint32_t i = 0; i < table.size(); ++i) {
+      const auto* format =
+          FindNested(domain, std::to_string(kFragmentShader + i / kPrecisions) + "," +
+                                 std::to_string(kLowFloat + i % kPrecisions));
+      if (!format || !format->contains("rangeMin") ||
+          !format->contains("rangeMax") || !format->contains("precision")) {
+        continue;
+      }
+      table[i] = {(*format)["rangeMin"].get<int32_t>(),
+                  (*format)["rangeMax"].get<int32_t>(),
+                  (*format)["precision"].get<int32_t>()};
     }
-    return std::array<int32_t, 3U>{data["rangeMin"].get<int32_t>(),
-                                   data["rangeMax"].get<int32_t>(),
-                                   data["precision"].get<int32_t>()};
-  }
-  return std::nullopt;
+    return table;
+  };
+  static const std::array<Table, 2> tables = {
+      parse("webGl:shaderPrecisionFormats"),
+      parse("webGl2:shaderPrecisionFormats")};
+  const uint32_t shader = shaderType - kFragmentShader;
+  const uint32_t precision = precisionType - kLowFloat;
+  if (shader > 1 || precision >= kPrecisions) return std::nullopt;
+  return tables[isWebGL2][shader * kPrecisions + precision];
 }
 
 // A Linux voice list is speech-dispatcher's: every espeak-ng language, alone

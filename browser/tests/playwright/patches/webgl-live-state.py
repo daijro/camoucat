@@ -7,8 +7,12 @@ different: a real context reports back whatever the page last set. The recorded
 parameters include COLOR_WRITEMASK, so after gl.colorMask(false, ...) the page
 read back the recording's all-true mask, which no real context does.
 
+getShaderPrecisionFormat is answered from the identity too, but an invalid enum
+is still the page's error: with blockIfNotDefined set it returned null without
+raising INVALID_ENUM.
+
 What PASS means: in WebGL 1 and 2, every piece of state set below reads back
-exactly as set.
+exactly as set, and an invalid shader or precision type raises INVALID_ENUM.
 
     python browser/tests/playwright/patches/webgl-live-state.py
 """
@@ -35,7 +39,9 @@ PROBE = """(kind) => {
     const v = gl.getParameter(p);
     return typeof v === 'object' ? Array.from(v) : [v];
   };
+  gl.getShaderPrecisionFormat(0, 0);
   return {
+    INVALID_PRECISION_ERROR: [gl.getError()],
     COLOR_WRITEMASK: read(gl.COLOR_WRITEMASK),
     VIEWPORT: read(gl.VIEWPORT),
     SCISSOR_BOX: read(gl.SCISSOR_BOX),
@@ -48,6 +54,7 @@ PROBE = """(kind) => {
 }"""
 
 EXPECTED = {
+    "INVALID_PRECISION_ERROR": [0x0500],  # INVALID_ENUM
     "COLOR_WRITEMASK": [False, True, False, True],
     "VIEWPORT": [1, 2, 3, 4],
     "SCISSOR_BOX": [5, 6, 7, 8],
@@ -65,6 +72,8 @@ async def main() -> int:
     passed = True
     # main_world_eval: the isolated world reads typed arrays only through Xrays.
     async with AsyncCamoucat(headless="virtual", os="linux", main_world_eval=True,
+                             config={"webGl:shaderPrecisionFormats:blockIfNotDefined": True,
+                                     "webGl2:shaderPrecisionFormats:blockIfNotDefined": True},
                              i_know_what_im_doing=True,
                              executable_path=str(resolve_binary())) as browser:
         page = await browser.new_page()
@@ -80,7 +89,7 @@ async def main() -> int:
                     print(f"  PASS {kind} {name}: {got[name]}")
                 else:
                     passed = False
-                    print(f"  FAIL {kind} {name}: got {got[name]}, set {expected}")
+                    print(f"  FAIL {kind} {name}: got {got[name]}, expected {expected}")
     return 0 if passed else 1
 
 
