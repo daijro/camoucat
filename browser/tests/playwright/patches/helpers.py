@@ -222,8 +222,11 @@ def stun_binding_response(request: bytes, ip: str, port: int) -> Optional[bytes]
     kind, _, cookie = struct.unpack("!HHI", request[:8])
     if kind != 0x0001 or cookie != STUN_COOKIE:
         return None
-    attr = struct.pack("!HHBBHI", 0x0020, 8, 0, 1, port ^ (STUN_COOKIE >> 16),
-                       int(ipaddress.IPv4Address(ip)) ^ STUN_COOKIE)
+    address = ipaddress.ip_address(ip)
+    mask = (struct.pack("!I", STUN_COOKIE) + request[8:20])[:len(address.packed)]
+    value = struct.pack("!BBH", 0, 1 if address.version == 4 else 2, port ^ (STUN_COOKIE >> 16))
+    value += bytes(a ^ b for a, b in zip(address.packed, mask))
+    attr = struct.pack("!HH", 0x0020, len(value)) + value
     return struct.pack("!HHI", 0x0101, len(attr), STUN_COOKIE) + request[8:20] + attr
 
 
@@ -234,7 +237,8 @@ class AnsweringStun:
 
     MAPPED_IP = "198.51.100.20"
 
-    def __init__(self) -> None:
+    def __init__(self, mapped_ip: str = MAPPED_IP) -> None:
+        self.mapped_ip = mapped_ip
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind((own_address(), 0))
         self.url = "stun:{}:{}".format(*self.sock.getsockname())
@@ -246,7 +250,7 @@ class AnsweringStun:
                 data, src = self.sock.recvfrom(2048)
             except OSError:
                 return
-            response = stun_binding_response(data, self.MAPPED_IP, src[1])
+            response = stun_binding_response(data, self.mapped_ip, src[1])
             if response:
                 self.sock.sendto(response, src)
 
