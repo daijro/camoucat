@@ -1,0 +1,4 @@
+# What the patch guards need beside the driver.
+# http3-socks5-udp.py and the guards built on it run HTTP/3 and WebTransport
+# origins of their own.
+aioquic==1.10.0

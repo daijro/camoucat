@@ -1,5 +1,5 @@
 diff --git a/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp b/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
-index bade2f403c..39ace626b3 100644
+index 476a4d3..c264aaf 100644
 --- a/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
 +++ b/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
 @@ -105,6 +105,8 @@
@@ -11,7 +11,7 @@ index bade2f403c..39ace626b3 100644
  #include "nsDocShell.h"
  #include "nsContentUtils.h"
  #include "nsDOMJSUtils.h"
-@@ -1811,11 +1813,13 @@ already_AddRefed<dom::Promise> PeerConnectionImpl::GetStats(
+@@ -1803,11 +1805,13 @@ already_AddRefed<dom::Promise> PeerConnectionImpl::GetStats(
    auto ipv4Opt = SpoofIP(false);
    auto ipv6Opt = SpoofIP(true);
    bool shouldSanitizeStats = ipv4Opt || ipv6Opt;
@@ -26,7 +26,7 @@ index bade2f403c..39ace626b3 100644
                UniquePtr<dom::RTCStatsReportInternal>&& aReport) {
              // Camoucat: Sanitize IP addresses in stats before exposing to JS
              if (shouldSanitizeStats && aReport) {
-@@ -1833,9 +1837,11 @@ already_AddRefed<dom::Promise> PeerConnectionImpl::GetStats(
+@@ -1825,9 +1829,11 @@ already_AddRefed<dom::Promise> PeerConnectionImpl::GetStats(
                    addr.Assign(NS_ConvertUTF16toUTF8(candStat.mAddress.Value()));
                    // Check for colons AND no periods to avoid IPv4:port false positives
                    bool isIPv6 = addr.FindChar(':') != kNotFound && addr.FindChar('.') == kNotFound;
@@ -40,7 +40,7 @@ index bade2f403c..39ace626b3 100644
                      candStat.mAddress.Value() = NS_ConvertUTF8toUTF16(ipv4Opt.value().c_str());
                    }
                  }
-@@ -2489,6 +2495,10 @@ PeerConnectionImpl::Close() {
+@@ -2481,6 +2487,10 @@ PeerConnectionImpl::Close() {
  
    if (mStunAddrsRequest) {
      for (const auto& hostname : mRegisteredMDNSHostnames) {
@@ -51,15 +51,7 @@ index bade2f403c..39ace626b3 100644
        mStunAddrsRequest->SendUnregisterMDNSHostname(
            nsCString(hostname.c_str()));
      }
-@@ -3386,6 +3396,7 @@ void PeerConnectionImpl::CandidateReady(const std::string& candidate_,
-   STAMP_TIMECARD(mTimeCard, "Ice Candidate gathered");
-   PC_AUTO_ENTER_API_CALL_VOID_RETURN(false);
- 
-+  NoteProxiedAddress(candidate_);
-   const std::string& candidate = [&]() -> const std::string& {
-     if (ShouldSpoofCandidateIP()) {
-       static std::string spoofedCandidate;
-@@ -3520,10 +3531,11 @@ bool isSpecialIP(const std::string& ip) {
+@@ -3512,10 +3522,11 @@ bool isSpecialIP(const std::string& ip) {
  
  std::string getMaskForIP(const std::string& ip,
                           const std::optional<std::string>& ipv4Value,
@@ -74,7 +66,7 @@ index bade2f403c..39ace626b3 100644
    }
    // Use colons AND no periods to avoid IPv4:port false positives
    bool isIPv6 = (ip.find(':') != std::string::npos) && (ip.find('.') == std::string::npos);
-@@ -3543,7 +3555,8 @@ std::string getMaskForIP(const std::string& ip,
+@@ -3535,7 +3546,8 @@ std::string getMaskForIP(const std::string& ip,
  
  std::string replaceIPAddresses(const std::string& input, const char* pattern,
                                 const std::optional<std::string>& ipv4,
@@ -84,7 +76,7 @@ index bade2f403c..39ace626b3 100644
    // Replace IP addresses in a output line
    mozilla::RustRegex regex(pattern);
    if (!regex.IsValid()) {
-@@ -3556,7 +3569,7 @@ std::string replaceIPAddresses(const std::string& input, const char* pattern,
+@@ -3548,7 +3560,7 @@ std::string replaceIPAddresses(const std::string& input, const char* pattern,
  
    while (auto match = iter.Next()) {
      std::string ip = input.substr(match->start, match->end - match->start);
@@ -93,7 +85,7 @@ index bade2f403c..39ace626b3 100644
  
      if (mask != ip) {
        result.append(input, lastEnd, match->start - lastEnd);
-@@ -3572,6 +3585,38 @@ std::string replaceIPAddresses(const std::string& input, const char* pattern,
+@@ -3564,6 +3576,38 @@ std::string replaceIPAddresses(const std::string& input, const char* pattern,
    return result;
  }
  
@@ -132,7 +124,7 @@ index bade2f403c..39ace626b3 100644
  std::string PeerConnectionImpl::SpoofCandidateIP(const std::string& candidate) {
    if (!ShouldSpoofCandidateIP() || candidate.empty()) {
      return candidate;
-@@ -3582,10 +3627,11 @@ std::string PeerConnectionImpl::SpoofCandidateIP(const std::string& candidate) {
+@@ -3574,10 +3618,11 @@ std::string PeerConnectionImpl::SpoofCandidateIP(const std::string& candidate) {
  
    // ipv4
    const char* ipv4Pattern = "(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)";
@@ -146,22 +138,7 @@ index bade2f403c..39ace626b3 100644
  
    return result;
  }
-@@ -3624,10 +3670,12 @@ nsresult PeerConnectionImpl::SanitizeSDPForIPLeak(std::string& sdp) {
- 
-   // ipv4
-   const char* ipv4Pattern = "(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)";
--  processedSdp = replaceIPAddresses(processedSdp, ipv4Pattern, ipv4, ipv6);
-+  processedSdp = replaceIPAddresses(processedSdp, ipv4Pattern, ipv4, ipv6,
-+                                    mProxiedAddresses);
-   // ipv6 - comprehensive pattern handles all formats including compressed (::1, fe80::, etc.)
-   const char* ipv6Pattern = "(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,7}:|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,5}(?::[0-9A-Fa-f]{1,4}){1,2}|(?:[0-9A-Fa-f]{1,4}:){1,4}(?::[0-9A-Fa-f]{1,4}){1,3}|(?:[0-9A-Fa-f]{1,4}:){1,3}(?::[0-9A-Fa-f]{1,4}){1,4}|(?:[0-9A-Fa-f]{1,4}:){1,2}(?::[0-9A-Fa-f]{1,4}){1,5}|[0-9A-Fa-f]{1,4}:(?::[0-9A-Fa-f]{1,4}){1,6}|:(?::[0-9A-Fa-f]{1,4}){1,7}|::)";
--  processedSdp = replaceIPAddresses(processedSdp, ipv6Pattern, ipv4, ipv6);
-+  processedSdp = replaceIPAddresses(processedSdp, ipv6Pattern, ipv4, ipv6,
-+                                    mProxiedAddresses);
- 
-   if (processedSdp != originalSdp) {
-     sdp = processedSdp;
-@@ -4049,7 +4097,13 @@ void PeerConnectionImpl::OnCandidateFound(const std::string& aTransportId,
+@@ -3995,7 +4040,13 @@ void PeerConnectionImpl::OnCandidateFound(const std::string& aTransportId,
    if (mStunAddrsRequest && !aCandidateInfo.mMDNSAddress.empty()) {
      MOZ_ASSERT(!aCandidateInfo.mActualAddress.empty());
  
@@ -176,7 +153,17 @@ index bade2f403c..39ace626b3 100644
        auto itor = mRegisteredMDNSHostnames.find(aCandidateInfo.mMDNSAddress);
  
        // We'll see the address twice if we're generating both UDP and TCP
-@@ -5066,7 +5120,10 @@ bool PeerConnectionImpl::GetPrefDefaultAddressOnly() const {
+@@ -4012,6 +4063,9 @@ void PeerConnectionImpl::OnCandidateFound(const std::string& aTransportId,
+     }
+   }
+ 
++  // Camoucat: before the default candidate, which may be this srflx, so the
++  // m= and c= lines carry the proxy's address as its a=candidate line does.
++  NoteProxiedAddress(aCandidateInfo.mCandidate);
+   if (!aCandidateInfo.mDefaultHostRtp.empty()) {
+     UpdateDefaultCandidate(aCandidateInfo.mDefaultHostRtp,
+                            aCandidateInfo.mDefaultPortRtp,
+@@ -5012,7 +5066,10 @@ bool PeerConnectionImpl::GetPrefDefaultAddressOnly() const {
        Preferences::GetBool("media.peerconnection.ice.default_address_only",
                             false) ||
        ShouldSpoofCandidateIP();
@@ -187,7 +174,7 @@ index bade2f403c..39ace626b3 100644
        !MediaManager::Get()->IsActivelyCapturingOrHasAPermission(winId);
    return default_address_only;
  }
-@@ -5074,6 +5131,12 @@ bool PeerConnectionImpl::GetPrefDefaultAddressOnly() const {
+@@ -5020,6 +5077,12 @@ bool PeerConnectionImpl::GetPrefDefaultAddressOnly() const {
  bool PeerConnectionImpl::GetPrefObfuscateHostAddresses() const {
    MOZ_ASSERT(NS_IsMainThread());
  
@@ -200,7 +187,7 @@ index bade2f403c..39ace626b3 100644
    uint64_t winId = mWindow->WindowID();
  
    bool obfuscate_host_addresses = Preferences::GetBool(
-@@ -5109,6 +5172,19 @@ void PeerConnectionImpl::AddIceCandidate(const std::string& aCandidate,
+@@ -5055,6 +5118,19 @@ void PeerConnectionImpl::AddIceCandidate(const std::string& aCandidate,
  
        if (nPeriods == 1 &&
            addr.rfind(".local") + dotLocalLength == addr.length()) {
@@ -221,7 +208,7 @@ index bade2f403c..39ace626b3 100644
            PendingIceCandidate cand;
            cand.mCandidate = aCandidate;
 diff --git a/dom/media/webrtc/jsapi/PeerConnectionImpl.h b/dom/media/webrtc/jsapi/PeerConnectionImpl.h
-index fdeb8675c3..dc95864053 100644
+index 558aa35..d0df102 100644
 --- a/dom/media/webrtc/jsapi/PeerConnectionImpl.h
 +++ b/dom/media/webrtc/jsapi/PeerConnectionImpl.h
 @@ -6,6 +6,7 @@
@@ -232,9 +219,9 @@ index fdeb8675c3..dc95864053 100644
  #include <string>
  #include <vector>
  
-@@ -625,6 +626,17 @@ class PeerConnectionImpl final
+@@ -624,6 +625,17 @@ class PeerConnectionImpl final
+   std::optional<std::string> SpoofIP(bool aIPv6) const;
    bool ShouldSpoofCandidateIP() const;
-   nsresult SanitizeSDPForIPLeak(std::string& sdp);
    std::string SpoofCandidateIP(const std::string& candidate);
 +  // Camoucat: remembers a srflx or relay candidate's address that came through
 +  // the proxy, which the spoofing above leaves as it is.
@@ -250,7 +237,7 @@ index fdeb8675c3..dc95864053 100644
    // Camoucat: when spoofing is on and no host candidate reached the page,
    // surface the pair a real gather reports. Never a srflx, which only a STUN
    // answer can produce.
-@@ -730,6 +742,11 @@ class PeerConnectionImpl final
+@@ -729,6 +741,11 @@ class PeerConnectionImpl final
    // with the UDP host's port, so a gather never brings a second host set.
    bool mSurfacedHostCandidate = false;
    uint16_t mSurfacedHostUdpPort = 0;
@@ -601,7 +588,7 @@ index 0000000000..4f6fb48fdb
 +}  // namespace mozilla::net
 diff --git a/dom/media/webrtc/transport/WebrtcUdpAssociation.h b/dom/media/webrtc/transport/WebrtcUdpAssociation.h
 new file mode 100644
-index 0000000000..7fe6a544a9
+index 0000000000..72e952b033
 --- /dev/null
 +++ b/dom/media/webrtc/transport/WebrtcUdpAssociation.h
 @@ -0,0 +1,88 @@
@@ -706,7 +693,7 @@ index b7d83085ea..6e7a349494 100644
  
  transport_cppsrcs = [
 diff --git a/dom/media/webrtc/transport/ipc/WebrtcTCPSocket.cpp b/dom/media/webrtc/transport/ipc/WebrtcTCPSocket.cpp
-index 28458be..06b2e75 100644
+index 28458bedcd..e29e579779 100644
 --- a/dom/media/webrtc/transport/ipc/WebrtcTCPSocket.cpp
 +++ b/dom/media/webrtc/transport/ipc/WebrtcTCPSocket.cpp
 @@ -216,11 +216,18 @@ nsresult WebrtcTCPSocket::DoProxyConfigLookup() {
@@ -759,10 +746,10 @@ index 28458be..06b2e75 100644
  
  NS_IMETHODIMP
 diff --git a/dom/media/webrtc/transport/nr_socket_prsock.cpp b/dom/media/webrtc/transport/nr_socket_prsock.cpp
-index c8bcce464c..84893a8e5b 100644
+index 59813bfb36..ec0a5477b9 100644
 --- a/dom/media/webrtc/transport/nr_socket_prsock.cpp
 +++ b/dom/media/webrtc/transport/nr_socket_prsock.cpp
-@@ -1003,6 +1003,223 @@ abort:
+@@ -1003,6 +1003,227 @@ abort:
    return (_status);
  }
  
@@ -844,7 +831,11 @@ index c8bcce464c..84893a8e5b 100644
 +  datagram.AppendElements(static_cast<const uint8_t*>(msg), len);
 +
 +  if (state_ == State::Associating) {
-+    if (pending_.size() < kRelayPendingMax) {
++    // A retransmission of a datagram still waiting here is that datagram: the
++    // relay gets it once, not a burst no machine sending its own UDP makes.
++    if (pending_.size() < kRelayPendingMax &&
++        std::find(pending_.begin(), pending_.end(), datagram) ==
++            pending_.end()) {
 +      pending_.push_back(std::move(datagram));
 +    }
 +    return 0;
@@ -986,7 +977,7 @@ index c8bcce464c..84893a8e5b 100644
  NS_IMPL_ISUPPORTS(NrUdpSocketIpcProxy, nsIUDPSocketInternal)
  
  nsresult NrUdpSocketIpcProxy::Init(const RefPtr<NrUdpSocketIpc>& socket) {
-@@ -1602,9 +1819,10 @@ int NrSocketBase::CreateSocket(
+@@ -1602,9 +1823,10 @@ int NrSocketBase::CreateSocket(
    std::optional<std::pair<uint16_t, uint16_t>> ports;
    // Camoucat: behind a proxy, stock Firefox refuses UDP outright, which leaves
    // a page with no host candidate and no connection even to a peer on this
@@ -1000,7 +991,7 @@ index c8bcce464c..84893a8e5b 100644
        config && config->GetForceProxy() && addr->protocol == IPPROTO_UDP;
  
    if (IsForbiddenAddress(addr)) {
-@@ -1642,6 +1860,8 @@ int NrSocketBase::CreateSocket(
+@@ -1642,6 +1864,8 @@ int NrSocketBase::CreateSocket(
      } else if (XRE_IsSocketProcess()) {
        if (addr->protocol == IPPROTO_TCP) {
          *sock = new NrTcpSocket(config);
@@ -1009,7 +1000,7 @@ index c8bcce464c..84893a8e5b 100644
        } else {
          *sock = new NrSocket();
        }
-@@ -1653,7 +1873,7 @@ int NrSocketBase::CreateSocket(
+@@ -1653,7 +1877,7 @@ int NrSocketBase::CreateSocket(
        }
      }
  
@@ -1018,7 +1009,7 @@ index c8bcce464c..84893a8e5b 100644
      r = (*sock)->create(ports ? &bindAddr : addr);
      if (!r) break;
    }
-@@ -1667,11 +1887,16 @@ abort:
+@@ -1667,11 +1891,16 @@ abort:
    return _status;
  }
  
@@ -1038,18 +1029,19 @@ index c8bcce464c..84893a8e5b 100644
    uint16_t port;
    int r;
 diff --git a/dom/media/webrtc/transport/nr_socket_prsock.h b/dom/media/webrtc/transport/nr_socket_prsock.h
-index bfd5a26286..c1a6abda03 100644
+index f649a462ee..1361357ba7 100644
 --- a/dom/media/webrtc/transport/nr_socket_prsock.h
 +++ b/dom/media/webrtc/transport/nr_socket_prsock.h
-@@ -43,6 +43,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+@@ -43,6 +43,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  #ifndef nr_socket_prsock_
  #define nr_socket_prsock_
  
++#include <algorithm>
 +#include <deque>
  #include <memory>
  #include <queue>
  
-@@ -66,6 +67,10 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+@@ -66,6 +68,10 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  #include "async_wait.h"
  #include "transport_addr.h"
  
@@ -1060,7 +1052,7 @@ index bfd5a26286..c1a6abda03 100644
  // Stub declaration for nICEr type
  typedef struct nr_socket_vtbl_ nr_socket_vtbl;
  typedef struct nr_socket_ nr_socket;
-@@ -134,11 +139,16 @@ class NrSocketBase {
+@@ -134,11 +140,16 @@ class NrSocketBase {
    void fire_callback(int how);
  
   protected:
@@ -1079,7 +1071,7 @@ index bfd5a26286..c1a6abda03 100644
    nr_transport_addr my_addr_;
  
   private:
-@@ -195,6 +205,55 @@ class NrSocket : public NrSocketBase, public nsASocketHandler {
+@@ -195,6 +206,55 @@ class NrSocket : public NrSocketBase, public nsASocketHandler {
    nsCOMPtr<nsIEventTarget> ststhread_;
  };
  
@@ -1136,7 +1128,7 @@ index bfd5a26286..c1a6abda03 100644
    nr_udp_message(const PRNetAddr& from, UniquePtr<MediaPacket>&& data)
        : from(from), data(std::move(data)) {}
 diff --git a/dom/media/webrtc/transport/third_party/nICEr/src/ice/ice_candidate.cpp b/dom/media/webrtc/transport/third_party/nICEr/src/ice/ice_candidate.cpp
-index 5f250a5158..d2b347e93d 100644
+index 5f250a5158..a0d6c5a1af 100644
 --- a/dom/media/webrtc/transport/third_party/nICEr/src/ice/ice_candidate.cpp
 +++ b/dom/media/webrtc/transport/third_party/nICEr/src/ice/ice_candidate.cpp
 @@ -681,7 +681,19 @@ int nr_ice_candidate_initialize(nr_ice_candidate *cand, NR_async_cb ready_cb, vo
@@ -1161,7 +1153,7 @@ index 5f250a5158..d2b347e93d 100644
                LOG_ICE, LOG_DEBUG,
                "ICE-CANDIDATE(%s): Starting DNS resolution (%u/%s - %u/%s).",
 diff --git a/dom/media/webrtc/transport/third_party/nICEr/src/ice/ice_component.cpp b/dom/media/webrtc/transport/third_party/nICEr/src/ice/ice_component.cpp
-index dc21b541d5..7c29cbbfcd 100644
+index eb62383712..6f766de65e 100644
 --- a/dom/media/webrtc/transport/third_party/nICEr/src/ice/ice_component.cpp
 +++ b/dom/media/webrtc/transport/third_party/nICEr/src/ice/ice_component.cpp
 @@ -211,11 +211,11 @@ static int nr_ice_component_initialize_udp(struct nr_ice_ctx_ *ctx,nr_ice_compon
@@ -1228,7 +1220,7 @@ index dc21b541d5..7c29cbbfcd 100644
        /* https://datatracker.ietf.org/doc/html/draft-ietf-mmusic-mdns-ice-candidates#section-3.3.2-3 */
        // Note: This probably should not hold for FQDN (as opposed to mDNS), but
 diff --git a/dom/media/webrtc/transport/third_party/nICEr/src/ice/ice_ctx.cpp b/dom/media/webrtc/transport/third_party/nICEr/src/ice/ice_ctx.cpp
-index 04c91642dc..6a9d04e1bf 100644
+index 04c91642dc..dd73e80a7f 100644
 --- a/dom/media/webrtc/transport/third_party/nICEr/src/ice/ice_ctx.cpp
 +++ b/dom/media/webrtc/transport/third_party/nICEr/src/ice/ice_ctx.cpp
 @@ -590,7 +590,11 @@ static int nr_ice_get_default_address(nr_ice_ctx *ctx, int ip_version, nr_transp
@@ -1255,7 +1247,7 @@ index 04c91642dc..6a9d04e1bf 100644
              ABORT(r);
            remote_addr=&known_remote_addr;
 diff --git a/dom/media/webrtc/transport/third_party/nICEr/src/ice/ice_socket.cpp b/dom/media/webrtc/transport/third_party/nICEr/src/ice/ice_socket.cpp
-index 5fca22f5e5..c589fa6e50 100644
+index 5fca22f5e5..ca26e9542f 100644
 --- a/dom/media/webrtc/transport/third_party/nICEr/src/ice/ice_socket.cpp
 +++ b/dom/media/webrtc/transport/third_party/nICEr/src/ice/ice_socket.cpp
 @@ -129,10 +129,17 @@ static void nr_ice_socket_readable_cb(NR_SOCKET s, int how, void *cb_arg)
@@ -1281,7 +1273,7 @@ index 5fca22f5e5..c589fa6e50 100644
              if(!is_req){
                if(!is_ind)
 diff --git a/dom/media/webrtc/transport/third_party/nICEr/src/stun/stun_client_ctx.cpp b/dom/media/webrtc/transport/third_party/nICEr/src/stun/stun_client_ctx.cpp
-index f2c1926947..68d0aaf483 100644
+index f2c1926947..d2322ff2c7 100644
 --- a/dom/media/webrtc/transport/third_party/nICEr/src/stun/stun_client_ctx.cpp
 +++ b/dom/media/webrtc/transport/third_party/nICEr/src/stun/stun_client_ctx.cpp
 @@ -133,6 +133,11 @@ int nr_stun_client_start(nr_stun_client_ctx *ctx, int mode, NR_async_cb finished
@@ -1297,7 +1289,7 @@ index f2c1926947..68d0aaf483 100644
          r_log(NR_LOG_STUN,LOG_WARNING,"STUN-CLIENT(%s): Peer address is bogus",ctx->label);
          ABORT(r);
 diff --git a/dom/media/webrtc/transport/third_party/nICEr/src/stun/turn_client_ctx.cpp b/dom/media/webrtc/transport/third_party/nICEr/src/stun/turn_client_ctx.cpp
-index 8b3880cbcf..c86133db6e 100644
+index 8b3880cbcf..e0e1a66782 100644
 --- a/dom/media/webrtc/transport/third_party/nICEr/src/stun/turn_client_ctx.cpp
 +++ b/dom/media/webrtc/transport/third_party/nICEr/src/stun/turn_client_ctx.cpp
 @@ -925,6 +925,15 @@ int nr_turn_client_process_response(nr_turn_client_ctx *ctx,
@@ -1317,7 +1309,7 @@ index 8b3880cbcf..c86133db6e 100644
  abort:
    return(_status);
 diff --git a/netwerk/ipc/PSocketProcess.ipdl b/netwerk/ipc/PSocketProcess.ipdl
-index 8168d164d7..041daa34d3 100644
+index 8168d164d7..2304ab0388 100644
 --- a/netwerk/ipc/PSocketProcess.ipdl
 +++ b/netwerk/ipc/PSocketProcess.ipdl
 @@ -127,8 +127,10 @@ parent:
@@ -1333,7 +1325,7 @@ index 8168d164d7..041daa34d3 100644
    async ExcludeHttp2OrHttp3(HttpConnectionInfoCloneArgs aArgs);
  
 diff --git a/netwerk/ipc/ProxyConfigLookup.cpp b/netwerk/ipc/ProxyConfigLookup.cpp
-index b09731c707..708e0dd0ba 100644
+index b09731c707..f791d42b4c 100644
 --- a/netwerk/ipc/ProxyConfigLookup.cpp
 +++ b/netwerk/ipc/ProxyConfigLookup.cpp
 @@ -6,10 +6,13 @@
@@ -1434,7 +1426,7 @@ index b09731c707..708e0dd0ba 100644
                                                    nsIChannel* aChannel,
                                                    nsIProxyInfo* aProxyinfo,
 diff --git a/netwerk/ipc/ProxyConfigLookup.h b/netwerk/ipc/ProxyConfigLookup.h
-index 5dff98ad64..6b8e890fd2 100644
+index 5dff98ad64..fedcd9338a 100644
 --- a/netwerk/ipc/ProxyConfigLookup.h
 +++ b/netwerk/ipc/ProxyConfigLookup.h
 @@ -7,6 +7,8 @@

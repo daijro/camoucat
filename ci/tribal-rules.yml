@@ -1182,3 +1182,98 @@ rules:
       it, and an unsigned file calling itself Mozilla's is an impersonation.
       CompanyName comes from MOZ_APP_VENDOR and no trademark line is claimed;
       the copyright line still credits the Mozilla developers, whose code it is.
+
+  # -------------------------------------------------------------------------
+  # HTTP/3 and DNS behind a SOCKS5 proxy (docs/proxy-dns.md)
+  # -------------------------------------------------------------------------
+
+  - id: http3-behind-socks5-stays-in-the-relay
+    title: Behind a SOCKS5 proxy, QUIC goes through UDP ASSOCIATE or not at all
+    check: manual   # browser/tests/playwright/patches/http3-socks5-udp.py
+    evidence:
+      - "Firefox 159: a request through any proxy never uses HTTP/3, so an origin whose Alt-Svc says h3 gets every connection over TCP"
+      - "http3-socks5-udp.py: the origin, the relay and the host's own sockets are recorded for each case"
+    rationale: >-
+      A proxy that refuses the association, or grants one that carries nothing,
+      is a network without UDP: the datagrams are dropped and the TCP
+      connection raced beside QUIC carries the request. A datagram sent
+      directly would show the origin the host's own address. A proxy given
+      names is sent the origin's name in each datagram; nothing is resolved
+      here to fill in an address.
+
+  - id: relay-hop-may-fragment
+    title: A QUIC datagram to a SOCKS5 relay may be fragmented on the way there, and is never made smaller
+    check: manual   # browser/tests/playwright/patches/http3-socks5-udp.py
+    evidence:
+      - "Firefox 159 forbids fragmenting on its QUIC socket (PR_SockOpt_DontFrag, then quinn-udp) and sends 1252 bytes to an IPv4 peer, 1232 to an IPv6 one; with the relay header and the relay's IP and UDP headers that is 1282 to 1310 bytes"
+      - "a relay behind a 1280-byte link, 2026-11-21: six sendmsg calls fail with EMSGSIZE and every answer is http/2 with don't-fragment kept; http/3 from the second request with it cleared and one datagram per send"
+    rationale: >-
+      Shrinking the datagram to fit the hop would change what the server
+      receives. Keeping don't-fragment means no HTTP/3 behind any link under
+      1310 bytes, where a direct Firefox has it. So the hop to the relay, which
+      no server sees, gives up don't-fragment, and segmented sends, which the
+      kernel refuses to fragment.
+
+  - id: http3-is-raced-on-the-exits-clock
+    title: Behind a SOCKS5 relay, the timers that start TCP beside QUIC wait for what the proxy cost
+    check: manual   # browser/tests/playwright/patches/http3-https-record-socks5.py
+    evidence:
+      - "nsHttpTransaction.cpp: TCP is started 50 ms after an HTTPS record (network.dns.httpssvc.http3_fast_fallback_timeout) or 100 ms after an Alt-Svc route (network.http.http3.backup_timer_delay)"
+      - "the first QUIC datagram leaves after the UDP ASSOCIATE, two or three round trips to the proxy, so behind a proxy 50 ms away both timers ran out before QUIC had sent anything"
+    rationale: >-
+      An origin sees which connections arrive, not only which one carries the
+      request. The timers measure its QUIC against a head start, so behind a
+      relay they also wait for the relay's setup and a round trip to the proxy.
+      Do not turn them off behind a proxy, and do not lengthen them by a
+      constant: an origin with no working QUIC must still be reached over TCP,
+      no later than the proxy makes it.
+
+  - id: socks5-proxy-resolves-unless-doh-is-asked-for
+    title: A SOCKS5 proxy resolves the names by default; proxy_dns='doh' is a launch's choice
+    check: manual
+    evidence:
+      - "HTTP/3 works in both modes: by Alt-Svc with names, from the HTTPS record with DoH"
+      - "with proxy_dns='doh' a proxy that refuses the CONNECT to the DoH host leaves no resolver, and every navigation fails with NS_ERROR_UNKNOWN_HOST (network.trr.mode 3 has no fallback)"
+    rationale: >-
+      DoH gains real ECH and HTTP/3 one connection sooner, and costs a
+      dependency on one DoH host for every page. A default must not make a
+      proxy that worked stop working. Do not add a fallback to this host's
+      resolver either: that is the leak the mode exists to avoid.
+
+  - id: doh-request-is-not-prefetched
+    title: Behind a SOCKS proxy the DoH request's own host is never prefetched on this host
+    check: manual   # browser/tests/playwright/patches/doh-proxy-resolves-nothing-here.py
+    evidence:
+      - "TRRServiceChannel.cpp: BeginConnect calls MaybeStartDNSPrefetch, which skips only an HTTP proxy; nsHttpChannel skips any proxy that resolves the name. TRR is off for its own server's name, so the prefetch is a getaddrinfo on this host"
+      - "doh-proxy-resolves-nothing-here.py, 2026-11-25: the DoH server's name was resolved by this host in 3 of 3 runs before the change and in none after"
+    rationale: >-
+      With proxy_dns='doh' this host's resolver should be asked nothing. Do not
+      rely on network.dns.disablePrefetch for it: prefetch is on by design in
+      that mode, and uBlock Origin turns it off too late.
+
+  - id: optimistic-data-is-opt-in-and-tls-only
+    title: A TLS ClientHello may travel behind the SOCKS5 CONNECT request, only when a pref asks for it
+    check: manual   # browser/tests/playwright/patches/socks5-optimistic-data.py
+    evidence:
+      - "RFC 1928 section 6 says nothing of bytes that follow a request before its reply: some proxies forward them, some drop them"
+      - "a proxy that drops them, network.http.tls-handshake-timeout at Firefox's 30 seconds: the navigation had not failed after 200 seconds and 6 CONNECTs"
+    rationale: >-
+      network.proxy.socks5_optimistic_data closes the round trip an origin sees
+      between a proxied TCP handshake and its ClientHello, and is safe only when
+      every hop forwards the early bytes. The browser cannot tell a lost
+      ClientHello from a slow server, so it stays off by default and there is no
+      retry without it. Only a TLS first flight goes ahead: a plain HTTP request
+      sent ahead of a refusal would be a request the browser believes it made.
+
+  - id: every-setting-is-read-back
+    title: Every fingerprint setting is read back from a page with two unusual values
+    check: manual   # browser/tests/playwright/patches/config-round-trip.py, on every pull request
+    evidence:
+      - "CamouBrowser/camoucore#124: NewContext dropped the drawn devicePixelRatio, and no suite noticed, because 1 is a usual value"
+      - "browser/patches/webrtc-ip-spoofing.patch: with webrtc:ipv6 set, setLocalDescription() always threw, and no guard set the key"
+    rationale: >-
+      A setting the browser drops falls back to a default, and a default passes
+      any check that asks only for a plausible value. Two identities whose
+      values differ from the defaults and from each other cannot both match one.
+      A new key of properties.json fails the guard until it is read back there
+      or listed with the guard that covers it.
