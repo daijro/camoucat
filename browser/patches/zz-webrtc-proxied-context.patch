@@ -41,10 +41,10 @@ index a134ba615a..14813f6bcb 100644
     * Mark the setWebRTCIPv4 function as used/disabled for a context.
     * @param userContextId The user context ID
 diff --git a/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp b/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
-index c264aaf..63e3f85 100644
+index 377ada7..cae1206 100644
 --- a/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
 +++ b/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
-@@ -4759,6 +4759,14 @@ bool PeerConnectionImpl::ShouldForceProxy() const {
+@@ -4734,6 +4734,14 @@ bool PeerConnectionImpl::ShouldForceProxy() const {
    // Ok, we're supposed to be proxy_only, but only if a proxy is configured.
    // Let's just see if the document was loaded via a proxy.
  

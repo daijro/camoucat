@@ -21,7 +21,7 @@ import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from helpers import AnsweringStun, launch_kwargs  # noqa: E402
+from helpers import AnsweringStun, launch_kwargs, resolve_binary  # noqa: E402
 
 PROPERTIES = Path(__file__).resolve().parents[3] / "settings" / "properties.json"
 
@@ -137,8 +137,8 @@ ELSEWHERE = {
 FONTS = ["Impact", "Georgia", "Verdana", "Comic Sans MS"]
 
 # Runs as a page script, so it sees what a page sees; the result returns in a node.
-PROBE = """async ({ stun, stun6, fonts }) => {
-  const seen = {}, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+PROBE = """async ({ stun, stun6, fonts }, seen) => {
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   for (const name of ['appVersion', 'oscpu', 'language', 'hardwareConcurrency', 'globalPrivacyControl', 'doNotTrack'])
     seen['navigator.' + name] = navigator[name];
   for (const name of ['width', 'height', 'colorDepth', 'pixelDepth']) seen['screen.' + name] = screen[name];
@@ -170,12 +170,11 @@ PROBE = """async ({ stun, stun6, fonts }) => {
       gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT) === null;
   }
 
+  // Not resumed: that waits for a sound device, which a CI runner has none of.
   const audio = new AudioContext();
-  await audio.resume();
   seen['AudioContext:sampleRate'] = audio.sampleRate;
   seen['AudioContext:outputLatency'] = audio.outputLatency;
   seen['AudioContext:maxChannelCount'] = audio.destination.maxChannelCount;
-  await audio.close();
 
   seen['media:spoof_codecs'] = document.createElement('video').canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') !== '';
 
@@ -201,17 +200,32 @@ PROBE = """async ({ stun, stun6, fonts }) => {
   }
   seen['mediaDevices:enabled'] = true;
 
+  const exposed = [];
+  const fields = (line) => line.split(' ').filter((_, i, all) => i === 4 || all[i - 1] === 'raddr');
   const reflexive = (urls) => new Promise((resolve) => {
     const peer = new RTCPeerConnection({ iceServers: [{ urls }] });
-    peer.onicecandidate = ({ candidate }) => {
-      if (!candidate) resolve(null);
-      else if (candidate.type === 'srflx') resolve(candidate.address);
+    let address = null;
+    peer.onicecandidate = async ({ candidate }) => {
+      if (candidate) {
+        exposed.push(candidate.address, candidate.relatedAddress, ...fields(candidate.candidate));
+        if (candidate.type === 'srflx') address = candidate.address;
+        return;
+      }
+      for (const line of peer.localDescription.sdp.split('\\r\\n')) {
+        if (line.startsWith('c=') || line.startsWith('a=rtcp:')) exposed.push(line.split(' ').pop());
+        if (line.startsWith('a=candidate:')) exposed.push(...fields(line));
+      }
+      (await peer.getStats()).forEach((stat) => {
+        if (stat.type === 'local-candidate') exposed.push(stat.address);
+      });
+      resolve(address);
     };
     peer.createDataChannel('probe');
     peer.setLocalDescription().catch((error) => resolve(String(error)));
   });
   seen['webrtc:ipv4'] = await reflexive(stun);
   seen['webrtc:ipv6'] = await reflexive(stun6);
+  seen.exposed = [...new Set(exposed)].filter((address) => address && !address.endsWith('.local'));
 
   seen.worker = await new Promise((resolve, reject) => {
     const source = `const intl = Intl.DateTimeFormat().resolvedOptions();
@@ -224,11 +238,14 @@ PROBE = """async ({ stun, stun6, fonts }) => {
     worker.onmessage = ({ data }) => resolve(data);
     worker.onerror = (e) => reject(new Error(e.message));
   });
-  return seen;
 }"""
 
 PAGE = """<!doctype html><script>
-const run = (options) => (%s)(options).then((seen) => ({ seen }), (error) => ({ error: String(error) }))
+const seen = {}, probe = %s;
+const deadline = new Promise((resolve, reject) => setTimeout(
+  () => reject(new Error('no answer after reading ' + Object.keys(seen).pop())), 45000));
+const run = (options) => Promise.race([probe(options, seen), deadline])
+  .then(() => ({ seen }), (error) => ({ error: String(error) }))
   .then((result) => { const node = document.createElement('pre'); node.id = 'result';
     node.textContent = JSON.stringify(result); document.body.append(node); });
 addEventListener('load', () => run(%s));
@@ -260,8 +277,15 @@ def serve(body: str):
         server.shutdown()
 
 
+def packaged() -> bool:
+    """Whether the browser is a packaged one, with the language packs scripts/package.py adds."""
+    return (resolve_binary().parent / "omni.ja").exists()
+
+
 def expected(key: str, value):
     """`value` in the form the page reports it."""
+    if key in ("locale:language", "locale:region") and not packaged():
+        return {"locale:language": "en", "locale:region": "US"}[key]
     if key.endswith("Groups"):
         return [group == "card" for group in value]
     if key == "fonts":
@@ -291,7 +315,13 @@ async def read(name: str, config: dict, stun: str, stun6: str) -> list:
     seen["headers.Accept-Language"] = headers.get("Accept-Language")
     seen["headers.Accept-Encoding"] = headers.get("Accept-Encoding")
     worker = seen.pop("worker")
-    problems = []
+    # Every address in a candidate, the description or getStats() is a claimed one or none.
+    allowed = {config["webrtc:ipv4"], config["webrtc:ipv6"], "0.0.0.0", "::"}
+    exposed = seen.pop("exposed")
+    problems = [f"{name}: the page reads the address {address!r}, which was never claimed"
+                for address in exposed if address not in allowed]
+    if not {config["webrtc:ipv4"], config["webrtc:ipv6"]} <= set(exposed):
+        problems.append(f"{name}: the addresses read are {exposed}, without both claimed ones")
     for where, values in (("page", seen), ("worker", worker)):
         for key, value in values.items():
             if key.endswith(":supportedExtensions"):
@@ -319,11 +349,16 @@ def uncovered() -> list:
 
 async def main() -> int:
     problems = uncovered()
+    if not packaged():
+        print("  NOT CHECKED: Intl's locale. An unpackaged build has only en-US, so that is what it has to read.")
     stun, stun6 = AnsweringStun(), AnsweringStun("2001:db8:5::20")
     try:
-        for found in await asyncio.gather(*(read(name, config, stun.url, stun6.url)
-                                            for name, config in IDENTITIES.items())):
-            problems += found
+        # Both browsers close before either failure is reported: a close that is
+        # cancelled halfway never returns.
+        for name, found in zip(IDENTITIES, await asyncio.gather(
+                *(read(name, config, stun.url, stun6.url) for name, config in IDENTITIES.items()),
+                return_exceptions=True)):
+            problems += [f"{name}: {found!r}"] if isinstance(found, BaseException) else found
     finally:
         stun.close()
         stun6.close()
