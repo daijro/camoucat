@@ -238,23 +238,22 @@ index 4090206bfb..3749987acf 100644
  
    void ForgetSharedWorker(mozilla::dom::SharedWorker* aSharedWorker);
 diff --git a/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp b/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
-index 74ec5d7..476a4d3 100644
+index 74ec5d7..53aadb5 100644
 --- a/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
 +++ b/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
-@@ -100,6 +100,12 @@
+@@ -100,6 +100,11 @@
  #include "mozilla/glean/DomMediaWebrtcMetrics.h"
  #include "mozilla/net/DataChannelProtocol.h"
  #include "mozilla/net/WebrtcProxyConfig.h"
 +#include "MaskConfig.hpp"
 +#include "mozilla/RandomNum.h"
-+#include "mozilla/RustRegex.h"
 +#include "WebRTCIPManager.h"
 +#include "mozilla/dom/NavigatorManager.h"
 +#include "nsDocShell.h"
  #include "nsContentUtils.h"
  #include "nsDOMJSUtils.h"
  #include "nsGlobalWindowInner.h"
-@@ -230,6 +236,11 @@ class DataChannel;
+@@ -230,6 +235,11 @@ class DataChannel;
  
  namespace mozilla {
  
@@ -266,7 +265,7 @@ index 74ec5d7..476a4d3 100644
  void PeerConnectionAutoTimer::RegisterConnection() { mRefCnt++; }
  
  void PeerConnectionAutoTimer::UnregisterConnection(bool aContainedAV) {
-@@ -1788,11 +1799,40 @@ already_AddRefed<dom::Promise> PeerConnectionImpl::GetStats(
+@@ -1788,11 +1798,40 @@ already_AddRefed<dom::Promise> PeerConnectionImpl::GetStats(
      MOZ_CRASH("Failed to create a promise!");
    }
  
@@ -309,7 +308,7 @@ index 74ec5d7..476a4d3 100644
              RefPtr report = MakeRefPtr<RTCStatsReport>(window);
              report->Incorporate(*aReport);
              promise->MaybeResolve(std::move(report));
-@@ -3332,12 +3372,22 @@ const std::string& PeerConnectionImpl::GetName() {
+@@ -3332,12 +3371,22 @@ const std::string& PeerConnectionImpl::GetName() {
    return mName;
  }
  
@@ -333,7 +332,7 @@ index 74ec5d7..476a4d3 100644
    if (mForceIceTcp && std::string::npos != candidate.find(" UDP ")) {
      CSFLogWarn(LOGTAG, "Blocking local UDP candidate: %s", candidate.c_str());
      STAMP_TIMECARD(mTimeCard, "UDP Ice Candidate blocked");
-@@ -3400,9 +3450,289 @@ void PeerConnectionImpl::SendLocalIceCandidateToContent(
+@@ -3400,9 +3449,267 @@ void PeerConnectionImpl::SendLocalIceCandidateToContent(
      uint16_t level, const std::string& mid, const std::string& candidate,
      const std::string& ufrag) {
    STAMP_TIMECARD(mTimeCard, "Send Ice Candidate to content");
@@ -394,7 +393,9 @@ index 74ec5d7..476a4d3 100644
 +  return (ip == "0.0.0.0" || ip == "127.0.0.1" ||
 +          ip == "::" || ip == "::1" ||
 +          ip.compare(0, 8, "169.254.") == 0 ||
-+          ip.compare(0, 4, "fe80") == 0);
++          ip.compare(0, 4, "fe80") == 0 ||
++          // An mDNS name: the address is already hidden
++          (ip.size() > 6 && ip.compare(ip.size() - 6, 6, ".local") == 0));
 +}
 +
 +std::string getMaskForIP(const std::string& ip,
@@ -420,37 +421,6 @@ index 74ec5d7..476a4d3 100644
 +  return ip;
 +}
 +
-+std::string replaceIPAddresses(const std::string& input, const char* pattern,
-+                               const std::optional<std::string>& ipv4,
-+                               const std::optional<std::string>& ipv6) {
-+  // Replace IP addresses in a output line
-+  mozilla::RustRegex regex(pattern);
-+  if (!regex.IsValid()) {
-+    return input;
-+  }
-+
-+  std::string result;
-+  auto iter = regex.IterMatches(input);
-+  size_t lastEnd = 0;
-+
-+  while (auto match = iter.Next()) {
-+    std::string ip = input.substr(match->start, match->end - match->start);
-+    std::string mask = getMaskForIP(ip, ipv4, ipv6);
-+
-+    if (mask != ip) {
-+      result.append(input, lastEnd, match->start - lastEnd);
-+      result.append(mask);
-+    } else {
-+      result.append(input, lastEnd, match->end - lastEnd);
-+    }
-+
-+    lastEnd = match->end;
-+  }
-+
-+  result.append(input, lastEnd);
-+  return result;
-+}
-+
 +std::string PeerConnectionImpl::SpoofCandidateIP(const std::string& candidate) {
 +  if (!ShouldSpoofCandidateIP() || candidate.empty()) {
 +    return candidate;
@@ -459,13 +429,20 @@ index 74ec5d7..476a4d3 100644
 +  const auto ipv4 = SpoofIP(false);
 +  const auto ipv6 = SpoofIP(true);
 +
-+  // ipv4
-+  const char* ipv4Pattern = "(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)";
-+  std::string result = replaceIPAddresses(candidate, ipv4Pattern, ipv4, ipv6);
-+  // ipv6 - comprehensive pattern handles all formats including compressed (::1, fe80::, etc.)
-+  const char* ipv6Pattern = "(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,7}:|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,5}(?::[0-9A-Fa-f]{1,4}){1,2}|(?:[0-9A-Fa-f]{1,4}:){1,4}(?::[0-9A-Fa-f]{1,4}){1,3}|(?:[0-9A-Fa-f]{1,4}:){1,3}(?::[0-9A-Fa-f]{1,4}){1,4}|(?:[0-9A-Fa-f]{1,4}:){1,2}(?::[0-9A-Fa-f]{1,4}){1,5}|[0-9A-Fa-f]{1,4}:(?::[0-9A-Fa-f]{1,4}){1,6}|:(?::[0-9A-Fa-f]{1,4}){1,7}|::)";
-+  result = replaceIPAddresses(result, ipv6Pattern, ipv4, ipv6);
-+
++  // A bare address, or "candidate:<foundation> <component> <transport>
++  // <priority> <address> <port> typ <type> [raddr <address> ...]". Whole fields
++  // are replaced, so no part of an address is left.
++  const bool bare = candidate.find(' ') == std::string::npos;
++  std::istringstream fields(candidate);
++  std::string field, previous, result;
++  for (size_t i = 0; std::getline(fields, field, ' '); i++) {
++    if (i) {
++      result += ' ';
++    }
++    const bool isAddress = bare || i == 4 || previous == "raddr";
++    result += isAddress ? getMaskForIP(field, ipv4, ipv6) : field;
++    previous = field;
++  }
 +  return result;
 +}
 +
@@ -625,7 +602,7 @@ index 74ec5d7..476a4d3 100644
                                ObString(ufrag.c_str()), rv);
  }
  
-@@ -3534,6 +3864,46 @@ void PeerConnectionImpl::IceConnectionStateChange(
+@@ -3534,6 +3841,46 @@ void PeerConnectionImpl::IceConnectionStateChange(
    // 12. If connectionIceConnectionStateChanged is true, fire an event
    //     named iceconnectionstatechange at connection.
    if (connectionIceConnectionStateChanged) {
@@ -672,7 +649,7 @@ index 74ec5d7..476a4d3 100644
      pcObserver->OnStateChange(PCObserverStateType::IceConnectionState, rv);
    }
  
-@@ -3698,6 +4068,12 @@ void PeerConnectionImpl::IceGatheringStateChange(
+@@ -3698,6 +4045,12 @@ void PeerConnectionImpl::IceGatheringStateChange(
      return;
    }
  
@@ -685,7 +662,7 @@ index 74ec5d7..476a4d3 100644
    // Set transport.[[IceGathererState]] to gathering.
    // or
    // Set transport.[[IceGathererState]] to complete.
-@@ -3810,11 +4186,27 @@ void PeerConnectionImpl::UpdateDefaultCandidate(
+@@ -3810,11 +4163,27 @@ void PeerConnectionImpl::UpdateDefaultCandidate(
      const std::string& defaultRtcpAddr, uint16_t defaultRtcpPort,
      const std::string& transportId) {
    CSFLogDebug(LOGTAG, "%s", __FUNCTION__);
@@ -715,7 +692,7 @@ index 74ec5d7..476a4d3 100644
          transportId);
    }
  }
-@@ -4313,14 +4705,35 @@ bool PeerConnectionImpl::ShouldForceProxy() const {
+@@ -4313,14 +4682,35 @@ bool PeerConnectionImpl::ShouldForceProxy() const {
    // Ok, we're supposed to be proxy_only, but only if a proxy is configured.
    // Let's just see if the document was loaded via a proxy.
  
@@ -758,7 +735,7 @@ index 74ec5d7..476a4d3 100644
  }
  
  void PeerConnectionImpl::EnsureTransports(const JsepSession& aSession) {
-@@ -4595,8 +5008,10 @@ bool PeerConnectionImpl::GetPrefDefaultAddressOnly() const {
+@@ -4595,8 +4985,10 @@ bool PeerConnectionImpl::GetPrefDefaultAddressOnly() const {
  
    uint64_t winId = mWindow->WindowID();
  
