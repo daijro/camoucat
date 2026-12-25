@@ -17,6 +17,7 @@ import sys
 from dataclasses import dataclass
 
 from _mixin import (
+    NO_LTO,
     find_src_dir,
     get_moz_target,
     get_options,
@@ -153,8 +154,11 @@ class Patcher:
         if os.path.exists(target_mozconfig):
             with open(target_mozconfig, encoding='utf-8') as f:
                 content += f.read()
+        if options.no_lto:
+            # configure takes the last value given for an option.
+            content += f"\n{NO_LTO}\n"
 
-        print(f"-> Writing mozconfig, target is {self.moz_target}")
+        print(f"-> Writing mozconfig, target is {self.moz_target}" + (", without LTO" if options.no_lto else ""))
         with open("mozconfig", 'w', encoding='utf-8') as f:
             f.write(content)
 

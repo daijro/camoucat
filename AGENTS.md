@@ -181,6 +181,8 @@ builds the tree with and fetches the profile pinned in
 `python3 scripts/pgo.py pin` and `python3 scripts/remote_settings.py pin` (the
 page-visible lists, bundled so the browser never polls for them). Install `ccache`. It caches compiles but not the
 LTO link, so an incremental build still relinks libxul across C++ and Rust.
+That link needs about 12 GB of memory; `make dir lto=off` (or `make set-target
+lto=off`) leaves it out for local work, and `package.py` refuses such a tree.
 
 ## Changing a patch
 
