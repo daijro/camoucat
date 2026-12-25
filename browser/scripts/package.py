@@ -14,7 +14,7 @@ import zipfile
 from pathlib import Path
 from shlex import join
 
-from _mixin import find_src_dir, get_moz_target, list_files, run, temp_cd
+from _mixin import find_src_dir, get_moz_target, list_files, refuse_no_lto, run, temp_cd
 
 # The GPU probe (gfxtest) is NOT here: without it nsIGfxInfo has no data and the
 # driver blocklist refuses every WebGL context where stock Firefox gets one.
@@ -299,6 +299,7 @@ def main():
 
     # Build the package
     src_dir = find_src_dir('.', args.version, args.release)
+    refuse_no_lto(src_dir)
     moz_target = get_moz_target(target=args.os, arch=args.arch)
     with temp_cd(src_dir):
         # Create package files
