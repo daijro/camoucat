@@ -26,6 +26,9 @@ const StorageStream = CC('@mozilla.org/storagestream;1', 'nsIStorageStream', 'in
 
 // Cap response storage with 100Mb per tracked tab.
 const MAX_RESPONSE_STORAGE_SIZE = 100 * 1024 * 1024;
+// What an entry takes besides its body, as measured. Without it a page that
+// polls for empty responses (a tracker's pings) never reaches the cap.
+const RESPONSE_ENTRY_SIZE = 250;
 
 // Firefox keeps far fewer pages than this in the bfcache.
 const MAX_DOCUMENT_EXCHANGES = 50;
@@ -1060,15 +1063,14 @@ class ResponseStorage {
     this._totalSize = 0;
     this._maxResponseSize = maxResponseSize;
     this._maxTotalSize = maxTotalSize;
+    // requestId => response, oldest first.
     this._responses = new Map();
+    this._hasEvicted = false;
   }
 
   addResponseBody(request, body) {
     if (body.length > this._maxResponseSize) {
-      this._responses.set(request.requestId, {
-        evicted: true,
-        body: '',
-      });
+      this._store(request.requestId, {evicted: true, body: ''});
       return;
     }
     let encodings = [];
@@ -1085,30 +1087,38 @@ class ResponseStorage {
         return normalized && normalized !== 'identity' && normalized !== 'x-identity';
       });
     }
-    this._responses.set(request.requestId, {body, encodings});
-    this._totalSize += body.length;
-    if (this._totalSize > this._maxTotalSize) {
-      for (let [requestId, response] of this._responses) {
-        this._totalSize -= response.body.length;
-        response.body = '';
-        response.evicted = true;
-        if (this._totalSize < this._maxTotalSize)
-          break;
-      }
+    this._store(request.requestId, {body, encodings});
+  }
+
+  _store(requestId, response) {
+    this._drop(requestId);
+    this._responses.set(requestId, response);
+    this._totalSize += response.body.length + RESPONSE_ENTRY_SIZE;
+    while (this._totalSize > this._maxTotalSize) {
+      this._drop(this._responses.keys().next().value);
+      this._hasEvicted = true;
     }
+  }
+
+  _drop(requestId) {
+    const response = this._responses.get(requestId);
+    if (!response)
+      return;
+    this._responses.delete(requestId);
+    this._totalSize -= response.body.length + RESPONSE_ENTRY_SIZE;
   }
 
   shareResponse(requestId, otherRequestId) {
     const response = this._responses.get(requestId);
     if (response)
-      this._responses.set(otherRequestId, response);
+      this._store(otherRequestId, response);
   }
 
   getBase64EncodedResponse(requestId) {
     const response = this._responses.get(requestId);
-    if (!response)
+    if (!response && !this._hasEvicted)
       throw new Error(`Request "${requestId}" is not found`);
-    if (response.evicted)
+    if (!response || response.evicted)
       return {base64body: '', evicted: true};
     let result = response.body;
     if (response.encodings && response.encodings.length) {

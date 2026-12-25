@@ -82,6 +82,7 @@ GROUPS: Dict[str, Tuple[str, ...]] = {
         "about-pages-load",
         "addons-install-once",
         "closed-page-released",
+        "response-bodies-bounded",
         "context-process-isolation",
         "debug-logging-off",
         "download-options-legacy-interceptor",
