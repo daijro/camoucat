@@ -1137,6 +1137,9 @@ rules:
       tree with (scripts/patch.py reads taskcluster/kinds/toolchain/rust.yml),
       because lld cannot read Rust bitcode from an LLVM newer than the
       bootstrapped clang's, and a Rust profile only fits that compiler.
+      A machine without the ~12 GB the link takes can build with `lto=off`
+      (daijro/camoucat#1095). That build stays local: scripts/package.py
+      refuses its tree, and CI and releases only use what it packages.
 
   - id: patches-never-edit-additions
     title: A patch never edits a file browser/additions/ provides; the change goes in the addition

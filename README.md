@@ -733,6 +733,18 @@ stock Firefox's releases are, with Mozilla's PGO profile for the same Firefox
 and cross-language LTO, and ccache cannot cache the LTO link, so an incremental
 build still relinks libxul.
 
+That link takes about 12 GB of memory. On a machine with less, build without
+LTO:
+
+```bash
+make dir lto=off                # or, on a tree you already have: make set-target lto=off
+make build
+```
+
+Such a build is for working on Camoucat only. It runs Firefox's code at a
+different speed from stock, which a page can measure, so the `package-*` targets
+refuse it. `make set-target` without `lto=off` turns LTO back on.
+
 To build and package several targets in one go:
 
 ```bash
