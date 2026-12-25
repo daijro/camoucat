@@ -116,6 +116,7 @@ GROUPS: Dict[str, Tuple[str, ...]] = {
         "worker-promise-attach",
     ),
     "parity": (
+        "addon-tabs",
         "bare-launch-host-fonts",
         "browser-ui-branding",
         "certificate-revocations",
