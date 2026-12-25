@@ -1,27 +1,39 @@
 diff --git a/browser/components/extensions/parent/ext-browser.js b/browser/components/extensions/parent/ext-browser.js
-index 6dec797..819cacd 100644
+index 6dec797..074689f 100644
 --- a/browser/components/extensions/parent/ext-browser.js
 +++ b/browser/components/extensions/parent/ext-browser.js
-@@ -67,6 +67,9 @@ extensions.on("page-shutdown", (type, context) => {
+@@ -66,7 +66,21 @@ extensions.on("page-shutdown", (type, context) => {
+ });
  /* eslint-enable mozilla/balanced-listeners */
  
++// Camoucat: a tab an addon opens is a page the driver never asked for, so a
++// driven browser refuses it unless its launch allows it. One that nobody
++// drives opens it, as Firefox does.
++global.addonMayOpenTab = () =>
++  ChromeUtils.camouGetBool(
++    "allowAddonNewtab",
++    !Services.prefs.getBoolPref("camoucat.driven", false)
++  );
++global.ADDON_TAB_REFUSED =
++  "Camoucat: addons open no tabs in a driven browser unless allowAddonNewtab is set.";
++
  global.openOptionsPage = extension => {
-+  if (!ChromeUtils.camouGetBool('allowAddonNewtab', false)) {
-+    return Promise.reject({ message: "Rejected by Camoucat." });
++  if (!addonMayOpenTab()) {
++    return Promise.reject({ message: ADDON_TAB_REFUSED });
 +  }
    let window = windowTracker.topWindow;
    if (!window) {
      return Promise.reject({ message: "No browser window available" });
 diff --git a/browser/components/extensions/parent/ext-tabs.js b/browser/components/extensions/parent/ext-tabs.js
-index cb2c4b3..1e982a4 100644
+index cb2c4b3..14d11c7 100644
 --- a/browser/components/extensions/parent/ext-tabs.js
 +++ b/browser/components/extensions/parent/ext-tabs.js
 @@ -691,6 +691,9 @@ this.tabs = class extends ExtensionAPIPersistent {
          }).api(),
  
          create(createProperties) {
-+          if (!ChromeUtils.camouGetBool('allowAddonNewtab', false)) {
-+            return Promise.reject({ message: "Rejected by Camoucat." });
++          if (!addonMayOpenTab()) {
++            return Promise.reject({ message: ADDON_TAB_REFUSED });
 +          }
            return new Promise(resolve => {
              let window =
