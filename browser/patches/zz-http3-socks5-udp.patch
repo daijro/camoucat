@@ -320,7 +320,13 @@ index 4f6fb48fdb..9803c67c94 100644
      return Fail("the proxy is not SOCKS5");
    }
    if (aUsername.Length() > 255 || aPassword.Length() > 255) {
-@@ -130,13 +80,13 @@ void WebrtcUdpAssociation::OnProxy(const nsCString& aType,
+@@ -127,16 +77,19 @@ void WebrtcUdpAssociation::OnProxy(const nsCString& aType,
+   mStep = Step::Greeting;
+   Send(mUsername.IsEmpty() ? nsTArray<uint8_t>{5, 1, 0}
+                            : nsTArray<uint8_t>{5, 2, 0, 2});
++  // A proxy that takes the connection and never answers carries no UDP: what
++  // waits for the relay is told so after this many seconds.
++  mTransport->SetTimeout(nsISocketTransport::TIMEOUT_READ_WRITE, 5);
    mIn->AsyncWait(this, 0, 0, mSocketThread);
  }
  
@@ -336,7 +342,7 @@ index 4f6fb48fdb..9803c67c94 100644
    if (mStep == Step::Done) {
      return NS_OK;
    }
-@@ -158,7 +108,7 @@ WebrtcUdpAssociation::OnOutputStreamReady(nsIAsyncOutputStream* aStream) {
+@@ -158,7 +111,7 @@ WebrtcUdpAssociation::OnOutputStreamReady(nsIAsyncOutputStream* aStream) {
  }
  
  NS_IMETHODIMP
@@ -345,7 +351,7 @@ index 4f6fb48fdb..9803c67c94 100644
    if (mStep == Step::Done) {
      return NS_OK;
    }
-@@ -185,7 +135,7 @@ WebrtcUdpAssociation::OnInputStreamReady(nsIAsyncInputStream* aStream) {
+@@ -185,7 +138,7 @@ WebrtcUdpAssociation::OnInputStreamReady(nsIAsyncInputStream* aStream) {
    return NS_OK;
  }
  
@@ -354,7 +360,7 @@ index 4f6fb48fdb..9803c67c94 100644
    while (true) {
      switch (mStep) {
        case Step::Greeting: {
-@@ -248,7 +198,7 @@ void WebrtcUdpAssociation::Parse() {
+@@ -248,7 +201,7 @@ void WebrtcUdpAssociation::Parse() {
            return;
          }
          if (mInBuf[0] != 5 || mInBuf[1] != 0) {
@@ -363,15 +369,18 @@ index 4f6fb48fdb..9803c67c94 100644
                          this, mInBuf[1]);
            return Fail("the proxy refused UDP ASSOCIATE");
          }
-@@ -286,6 +236,7 @@ void WebrtcUdpAssociation::Parse() {
+@@ -286,6 +239,10 @@ void WebrtcUdpAssociation::Parse() {
            relay.inet.port = port;
          }
          mInBuf.Clear();
 +        mRoundTrip = TimeStamp::Now() - mAsked;
          mStep = Step::Associated;
++        // The control connection is silent from here on.
++        mTransport->SetTimeout(nsISocketTransport::TIMEOUT_READ_WRITE,
++                               UINT32_MAX);
          mOwner->OnRelayReady(relay);
          return;
-@@ -296,21 +247,22 @@ void WebrtcUdpAssociation::Parse() {
+@@ -296,21 +253,22 @@ void WebrtcUdpAssociation::Parse() {
      }
      // UDP ASSOCIATE, from a sending address the client does not know yet.
      mStep = Step::Reply;
@@ -1523,17 +1532,21 @@ index 4f5fdb9b87..04aaaeb2a0 100644
        NS_SUCCEEDED(GetPeerAddr(&peerAddr))) {
      // set the targetIpAddressSpace in the transaction object, this might be
      // needed by the channel for determining the kind of LNA permissions and/or
-@@ -697,6 +826,9 @@ void HttpConnectionUDP::Close(nsresult reason, bool aIsShutdown) {
+@@ -697,6 +826,13 @@ void HttpConnectionUDP::Close(nsresult reason, bool aIsShutdown) {
    if (socket) {
      socket->Close();
    }
 +  if (RefPtr<Socks5UdpAssociation> socks5 = std::move(mSocks5)) {
 +    socks5->Close();
 +  }
++  // The connection manager lists this connection until an event it has yet to
++  // run, and asks what it lists for its relay (RelayLag).
++  mRelayPending = false;
++  mRelayReady = false;
    if (mHttp3Session) {
      mHttp3Session->SetCleanShutdown(true);
      mHttp3Session->Close(reason);
-@@ -1265,6 +1397,10 @@ NS_IMETHODIMP HttpConnectionUDP::OnPacketReceived(nsIUDPSocket* aSocket) {
+@@ -1265,6 +1401,10 @@ NS_IMETHODIMP HttpConnectionUDP::OnPacketReceived(nsIUDPSocket* aSocket) {
  
  NS_IMETHODIMP HttpConnectionUDP::OnStopListening(nsIUDPSocket* aSocket,
                                                   nsresult aStatus) {
@@ -1544,7 +1557,7 @@ index 4f5fdb9b87..04aaaeb2a0 100644
    // At this point, the UDP socket has already been closed. Set aIsShutdown to
    // true to ensure that mHttp3Session is also closed.
    CloseTransaction(mHttp3Session, aStatus, true);
-@@ -1279,6 +1415,11 @@ nsresult HttpConnectionUDP::GetSelfAddr(NetAddr* addr) {
+@@ -1279,6 +1419,11 @@ nsresult HttpConnectionUDP::GetSelfAddr(NetAddr* addr) {
  }
  
  nsresult HttpConnectionUDP::GetPeerAddr(NetAddr* addr) {
@@ -1988,10 +2001,25 @@ index 25e215ddff..e0bfa622f5 100644
    if (mConnection) {
      if (mConnection->Version() != HttpVersion::v3_0) {
        LOG(("Already have non-HTTP/3 conn:%p", mConnection.get()));
-@@ -3997,12 +4014,71 @@ static void CreateBackupConnection(
+@@ -3994,15 +4011,90 @@ static void CreateBackupConnection(
+     trans->SetParallelSpeculativeConnectLimit(limit);
+     trans->SetIgnoreIdle(true);
+   }
++  // Camoucat: a SOCKS5 proxy given the origin's name leaves its address
++  // unknown here (0.0.0.0), which a speculative connection takes for a local
++  // one and does not go to. A request waits for this connection, so it goes
++  // where the request would: to the proxy, with the name.
++  if (aBackupConnInfo->ProxyCarriesUdp() &&
++      !aBackupConnInfo->ConnectsAsDirect()) {
++    trans->SetAllow1918(true);
++  }
    gHttpHandler->ConnMgr()->DoFallbackConnection(trans, false);
  }
  
++// Camoucat: a relay that takes longer than this has had its chance: TCP
++// starts, and the relay may still win the request.
++static constexpr uint32_t kRelayWaitMs = 2000;
++
 +// Camoucat: the timers that start a TCP connection beside an HTTP/3 one give
 +// QUIC that long to answer. Behind a SOCKS5 proxy QUIC's first datagram waits
 +// for the relay, and its answer crosses the proxy, so a timer that ran out
@@ -2033,6 +2061,10 @@ index 25e215ddff..e0bfa622f5 100644
 +    mFallbackDue = now;
 +  }
 +  if (*lag == TimeDuration::Forever()) {
++    if ((now - mFallbackDue).ToMilliseconds() + 2 * aDelay > kRelayWaitMs) {
++      *waited = true;
++      return false;
++    }
 +    CreateAndStartTimer(aTimer, this, aDelay);
 +    return !!aTimer;
 +  }
@@ -2060,7 +2092,7 @@ index 25e215ddff..e0bfa622f5 100644
  
    if (mConnInfo->IsHttp3ProxyConnection()) {
      mBackupConnInfo = mConnInfo->CreateConnectUDPFallbackConnInfo();
-@@ -4063,6 +4139,11 @@ void nsHttpTransaction::OnFastFallbackTimer() {
+@@ -4063,6 +4155,11 @@ void nsHttpTransaction::OnFastFallbackTimer() {
         mConnected));
  
    mFastFallbackTimer = nullptr;
@@ -2072,7 +2104,7 @@ index 25e215ddff..e0bfa622f5 100644
  
    MOZ_ASSERT(mHTTPSSVCRecord && mOrigConnInfo);
    if (!mHTTPSSVCRecord || !mOrigConnInfo) {
-@@ -4149,6 +4230,9 @@ nsHttpTransaction::Notify(nsITimer* aTimer) {
+@@ -4149,6 +4246,9 @@ nsHttpTransaction::Notify(nsITimer* aTimer) {
      OnHttp3BackupTimer();
    } else if (aTimer == mHttp3TunnelFallbackTimer) {
      OnHttp3TunnelFallbackTimer();
