@@ -154,7 +154,7 @@ index 3ac9010ba3..b83c6d69da 100644
    void Alert(nsIPrincipal& aSubjectPrincipal, mozilla::ErrorResult& aError);
    void Alert(const nsAString& aMessage, nsIPrincipal& aSubjectPrincipal,
 diff --git a/dom/canvas/ClientWebGLContext.cpp b/dom/canvas/ClientWebGLContext.cpp
-index 097d202297..7c5f00b1e5 100644
+index 097d202297..8d79764400 100644
 --- a/dom/canvas/ClientWebGLContext.cpp
 +++ b/dom/canvas/ClientWebGLContext.cpp
 @@ -3,6 +3,12 @@
@@ -491,11 +491,12 @@ index 097d202297..7c5f00b1e5 100644
              }
              break;
  
-@@ -3020,6 +3261,24 @@ ClientWebGLContext::GetShaderPrecisionFormat(const GLenum shadertype,
+@@ -3031,6 +3272,24 @@ ClientWebGLContext::GetShaderPrecisionFormat(const GLenum shadertype,
      return nullptr;
    }
  
-+  // Check for spoofed value
++  // Camoucat: the identity's format, after stock's lookup, so an invalid enum
++  // still raises INVALID_ENUM.
 +  if (auto value =
 +          MaskConfig::MShaderData(shadertype, precisiontype, mIsWebGL2)) {
 +    const auto& format = value.value();
@@ -506,16 +507,15 @@ index 097d202297..7c5f00b1e5 100644
 +    };
 +    return AsAddRefed(new WebGLShaderPrecisionFormatJS(spoofed));
 +  }
-+  // Check if block if not defined is on
 +  if (MaskConfig::GetBool(
 +          mIsWebGL2 ? "webGl2:shaderPrecisionFormats:blockIfNotDefined"
 +                    : "webGl:shaderPrecisionFormats:blockIfNotDefined")) {
 +    return nullptr;
 +  }
 +
-   const auto& shaderPrecisions = *notLost->info.shaderPrecisions;
-   const auto args =
-       webgl::GetShaderPrecisionFormatArgs{shadertype, precisiontype};
+   return AsAddRefed(new WebGLShaderPrecisionFormatJS(*found));
+ }
+ 
 @@ -6409,6 +6668,24 @@ bool ClientWebGLContext::IsSupported(const WebGLExtensionID ext,
      return false;
    }
