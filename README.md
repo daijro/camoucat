@@ -518,7 +518,7 @@ claims the host's OS. Details are in
 | Feature | Where |
 |---|---|
 | Load extracted addons without a debug server: `addons=["/path/to/addon"]` | launcher, `camoucat-window-module` patch |
-| uBlock Origin installed by default: each browser release bundles the uBO release pinned in `browser/scripts/data/ubo.json` (`browser/scripts/fetch-ubo.py`), blocking with the default filter lists packaged in it, never downloaded at launch (`exclude_addons=[DefaultAddons.UBO]` to drop it) | packaging (`fetch-ubo.py` freeze_lists), launcher |
+| uBlock Origin installed by default when the launcher starts the browser (opened by itself, the binary loads no addon): each browser release bundles the uBO release pinned in `browser/scripts/data/ubo.json` (`browser/scripts/fetch-ubo.py`), blocking with the default filter lists packaged in it, never downloaded at launch (`exclude_addons=[DefaultAddons.UBO]` to drop it) | packaging (`fetch-ubo.py` freeze_lists), launcher |
 | uBlock Origin's startup garbage collected within seconds instead of about a minute later, in the extension process only: about 220 MB held instead of 480 | `extension-startup-gc` patch |
 | Addons cannot open tabs unless `allow_addon_new_tab=True` | `disable-extension-newtab` patch |
 | Addons run in private browsing | `all-addons-private-mode` patch |
@@ -760,6 +760,29 @@ docker run -v "$(pwd)/dist:/app/dist" camoucat-builder --target windows --arch x
 
 The container takes the `multibuild.py` flags. Add
 `-v "$HOME/.mozbuild":/root/.mozbuild:rw,z` to reuse the host's toolchains.
+
+### With your own changes
+
+Keep your edits to Firefox as a patch, and let the build apply it after
+Camoucat's. Patches apply in the order of their file names, so a name that
+starts with `zzz-` comes last:
+
+```bash
+cp /path/to/my-changes.patch patches/zzz-my-changes.patch
+make dir                        # reset the tree, then apply every patch
+make build
+```
+
+- Write the patch against Camoucat's tree, not against plain Firefox:
+  [`AGENTS.md`](AGENTS.md#changing-a-patch) has the commands. `make dir` stops
+  and names each patch that does not apply cleanly.
+- `make dir` resets the source tree and its object directory, so edits that are
+  in no patch are lost and the next build is a full one. After editing a file in
+  `camoucat-<version>-<release>/`, run only `make build`.
+- The Firefox source is downloaded once. A `firefox-<version>.source.tar.xz` of
+  the version in `upstream.sh`, already in `browser/`, is used as it is.
+- Build options go in `assets/base.mozconfig`. Leave the object directory where
+  it is: `make run` and the packaging look for it in the source tree.
 
 ### Changing patches and running tests
 
