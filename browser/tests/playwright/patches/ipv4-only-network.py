@@ -19,7 +19,9 @@ dual-stack HTTP server answers with the family each request arrived on. With
 the key off, every IPv6 path must work, or the check would be vacuous. With it
 on, the IPv6 literal and v6only.test must fail at once, as an unreachable
 network does, dual.test must arrive over IPv4, and WebRTC must offer no IPv6
-host candidate.
+host candidate. The browser runs without uBlock Origin, which holds a page's
+first request until its filter lists have loaded: over a second on a busy
+machine, whatever the network.
 
     python browser/tests/playwright/patches/ipv4-only-network.py
 """
@@ -126,10 +128,12 @@ class DualStackServer(http.server.ThreadingHTTPServer):
 
 
 async def probe(port: int, ipv4_only: bool) -> dict:
+    from camoucat import DefaultAddons
     from camoucat.async_api import AsyncCamoucat
 
     config = {"network:ipv4Only": True} if ipv4_only else {}
     async with AsyncCamoucat(headless=True, config=config, i_know_what_im_doing=True,
+                             exclude_addons=[DefaultAddons.UBO],
                              firefox_user_prefs={"media.peerconnection.ice.obfuscate_host_addresses": False},
                              executable_path=str(resolve_binary())) as browser:
         page = await browser.new_page()
