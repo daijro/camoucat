@@ -161,6 +161,7 @@ GROUPS: Dict[str, Tuple[str, ...]] = {
         "juggler-input-new-page",
         "nimbus-without-normandy",
         "no-background-traffic",
+        "pac-failure-keeps-proxy",
         "playwright-window-size",
         "pointer-lock-unadjusted",
         "popup-blocker-parity",

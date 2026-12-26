@@ -216,8 +216,8 @@ return true;"""
 class Session:
     """One browser, and what it asked this machine's resolver."""
 
-    def __init__(self, wire: Wire, launch_proxy: dict) -> None:
-        self.wire, self.launch_proxy = wire, launch_proxy
+    def __init__(self, wire: Wire, launch_proxy: dict, prefs: dict = {}) -> None:
+        self.wire, self.launch_proxy, self.prefs = wire, launch_proxy, prefs
 
     async def __aenter__(self) -> "Session":
         from camoucat import DefaultAddons
@@ -228,7 +228,7 @@ class Session:
             headless=True, executable_path=str(resolve_binary()), geoip=False, i_know_what_im_doing=True,
             args=marionette_args(), exclude_addons=[DefaultAddons.UBO],
             env={**marionette_env(), "MOZ_LOG": "sync,nsHostResolver:5", "MOZ_LOG_FILE": f"{self.logs.name}/resolver"},
-            firefox_user_prefs={"marionette.port": self.marionette_port}, **self.launch_proxy,
+            firefox_user_prefs={"marionette.port": self.marionette_port, **self.prefs}, **self.launch_proxy,
         ).__aenter__()
         await self.browser.new_page()  # keeps the browser in use
         return self

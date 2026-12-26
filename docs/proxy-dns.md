@@ -33,7 +33,9 @@ DoH client, which uses the launch proxy, and a context's names must not be
 asked through another context's exit. What a page leaves behind when the
 context closes (a beacon, a keepalive fetch, a service worker at work) keeps to
 the context's proxy too, with its credentials
-([`a-closed-context-keeps-its-proxy`](../ci/tribal-rules.yml)). A persistent context
+([`a-closed-context-keeps-its-proxy`](../ci/tribal-rules.yml)). A proxy
+auto-config script of the machine's that fails does not send a page around
+either proxy (`proxy-filter-after-pac-failure.patch`). A persistent context
 (`persistent_context=True`) has the launch proxy, in the launch's column.
 
 ## `doh`: the browser resolves, through the proxy
