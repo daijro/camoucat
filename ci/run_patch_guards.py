@@ -124,6 +124,7 @@ GROUPS: Dict[str, Tuple[str, ...]] = {
         "browser-ui-branding",
         "certificate-revocations",
         "contentaccessible-parity",
+        "context-proxy-after-close",
         "context-proxy-browser-traffic",
         "css-device-size-fractional",
         "doh-proxy-resolves-nothing-here",

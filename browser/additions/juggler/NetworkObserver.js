@@ -212,6 +212,9 @@ class NetworkRequest {
       overrideRequestHeaders(httpChannel, this._overriddenHeadersForRedirect, this._originalHeaderOrder);
     else if (this._pageNetwork)
       appendExtraHTTPHeaders(httpChannel, this._pageNetwork.combinedExtraHTTPHeaders());
+    else if (browsingContext)
+      // Camoucat: a page's last beacon can come once the page is gone.
+      appendExtraHTTPHeaders(httpChannel, this._networkObserver._targetRegistry.extraHTTPHeadersForContainer(loadInfo.originAttributes.userContextId));
 
     this._responseBodyChunks = [];
 
@@ -335,10 +338,17 @@ class NetworkRequest {
       if (canceled)
         return;
       const hasAuth = this.promptAuth(aChannel, level, authInfo);
-      if (hasAuth)
-        aCallback.onAuthAvailable(aContext, authInfo);
-      else
+      if (!hasAuth) {
         aCallback.onAuthCancelled(aContext, true);
+        return;
+      }
+      aCallback.onAuthAvailable(aContext, authInfo);
+      // Camoucat: it is cached now, for every context. A request of another
+      // one that already has its proxy would be sent with this username.
+      const registry = this._networkObserver._targetRegistry;
+      if ((authInfo.flags & Ci.nsIAuthInformation.AUTH_PROXY) &&
+          registry.shouldBustHTTPAuthCacheForProxy(registry.getProxyInfo(aChannel), aChannel))
+        Services.obs.notifyObservers(null, "net:clear-active-logins");
     });
     return {
       QueryInterface: ChromeUtils.generateQI([Ci.nsICancelable]),
@@ -728,7 +738,7 @@ export class NetworkObserver {
           proxyFilter.onProxyFilterResult(defaultProxyInfo);
           return;
         }
-        if (this._targetRegistry.shouldBustHTTPAuthCacheForProxy(proxy))
+        if (this._targetRegistry.shouldBustHTTPAuthCacheForProxy(proxy, channel))
           Services.obs.notifyObservers(null, "net:clear-active-logins");
         // Camoucat: the DoH request itself, and a context's own proxy (whose
         // names the launch proxy's DoH must not see), are resolved at the exit.

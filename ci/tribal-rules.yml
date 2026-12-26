@@ -1252,6 +1252,17 @@ rules:
       rely on network.dns.disablePrefetch for it: prefetch is on by design in
       that mode, and uBlock Origin turns it off too late.
 
+  - id: a-closed-context-keeps-its-proxy
+    title: What a page sends after its context has closed goes through that context's proxy
+    check: manual   # browser/tests/playwright/patches/context-proxy-after-close.py
+    evidence:
+      - "TargetRegistry.getProxyInfo took a request's proxy from the open contexts, and answered none once destroy() had removed its own"
+      - "2026-12-26: with a proxy on the context, beacons and keepalive fetches from pagehide, a keepalive fetch redirected after the close and a service worker's fetches connected to the site from this host, which also resolved its name; with a launch proxy as well they left through that one"
+    rationale: >-
+      One such request shows a site this host's address beside the context's.
+      The registry remembers each closed context's proxy for the browser's
+      life: nothing says when the last request of a container has been made.
+
   - id: https-first-asks-for-the-proxy
     title: HTTPS-First's own lookup of a page's HTTPS record waits until its proxy is known
     check: manual   # browser/tests/playwright/patches/https-first-proxy-dns.py

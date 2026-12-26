@@ -281,6 +281,12 @@ export class TargetRegistry {
     this._browserIdToActor = new Map();
 
     this._proxiesWithClashingAuthCacheKeys = new Set();
+    // Camoucat: userContextId => {proxy, extraHTTPHeaders} of a closed context.
+    // Its pages' beacons, keepalive fetches and service workers outlive it, and
+    // went out direct once the context was forgotten.
+    this._closedContexts = new Map();
+    // proxy => the requests under way that a closed context left behind.
+    this._leftoverRequests = new Map();
     this._browserProxy = null;
     this._sharedTrafficContext = null;
     this._launchProxyAuth = readLaunchProxyAuth();
@@ -441,40 +447,63 @@ export class TargetRegistry {
   // Firefox uses nsHttpAuthCache to cache authentication to the proxy.
   // If we're provided with a single proxy with a multiple different authentications, then
   // we should clear the nsHttpAuthCache on every request.
-  shouldBustHTTPAuthCacheForProxy(proxy) {
-    return this._proxiesWithClashingAuthCacheKeys.has(proxy);
+  shouldBustHTTPAuthCacheForProxy(proxy, channel) {
+    const didClash = this._proxiesWithClashingAuthCacheKeys.has(proxy);
+    this._trackLeftoverRequest(proxy, channel);
+    return didClash || this._proxiesWithClashingAuthCacheKeys.has(proxy);
+  }
+
+  // Camoucat: a closed context's credentials clash with an open one's only
+  // while a request it left behind can use them. Counting every closed context
+  // would have a browser that takes a new username per context authenticate
+  // each of its connections twice.
+  _trackLeftoverRequest(proxy, channel) {
+    let changed = false;
+    for (const [leftoverProxy, channels] of this._leftoverRequests) {
+      for (const leftover of channels) {
+        if (!leftover.isPending())
+          channels.delete(leftover);
+      }
+      if (channels.size)
+        continue;
+      this._leftoverRequests.delete(leftoverProxy);
+      changed = true;
+      // Its credentials may be the cached ones.
+      if (this._proxiesWithClashingAuthCacheKeys.has(leftoverProxy))
+        Services.obs.notifyObservers(null, "net:clear-active-logins");
+    }
+    if (this._closedContexts.get(channel.loadInfo?.originAttributes.userContextId)?.proxy === proxy) {
+      if (!this._leftoverRequests.has(proxy)) {
+        this._leftoverRequests.set(proxy, new Set());
+        changed = true;
+      }
+      this._leftoverRequests.get(proxy).add(channel);
+    }
+    if (changed)
+      this._updateProxiesWithSameAuthCacheAndDifferentCredentials();
   }
 
   _updateProxiesWithSameAuthCacheAndDifferentCredentials() {
-    const proxyIdToCredentials = new Map();
     const allProxies = [...this._browserContextIdToBrowserContext.values()].map(bc => bc._proxy).filter(Boolean);
     if (this._browserProxy)
       allProxies.push(this._browserProxy);
     // A closed context's proxy still carries the browser's own traffic.
     if (this._sharedTrafficContext?._proxy)
       allProxies.push(this._sharedTrafficContext._proxy);
-    const proxyAuthCacheKeyAndProxy = allProxies.map(proxy => [
-      JSON.stringify({
-        type: proxy.type,
-        host: proxy.host,
-        port: proxy.port,
-      }),
-      proxy,
-    ]);
+    allProxies.push(...this._leftoverRequests.keys());
+    const proxiesByCacheKey = new Map();
+    for (const proxy of allProxies) {
+      const cacheKey = JSON.stringify({type: proxy.type, host: proxy.host, port: proxy.port});
+      proxiesByCacheKey.set(cacheKey, [...(proxiesByCacheKey.get(cacheKey) || []), proxy]);
+    }
     this._proxiesWithClashingAuthCacheKeys.clear();
-
-    proxyAuthCacheKeyAndProxy.sort(([cacheKey1], [cacheKey2]) => cacheKey1 < cacheKey2 ? -1 : 1);
-    for (let i = 0; i < proxyAuthCacheKeyAndProxy.length - 1; ++i) {
-      const [cacheKey1, proxy1] = proxyAuthCacheKeyAndProxy[i];
-      const [cacheKey2, proxy2] = proxyAuthCacheKeyAndProxy[i + 1];
-      if (cacheKey1 !== cacheKey2)
+    for (const proxies of proxiesByCacheKey.values()) {
+      if (proxies.every(({username, password}) => username === proxies[0].username && password === proxies[0].password))
         continue;
-      if (proxy1.username === proxy2.username && proxy1.password === proxy2.password)
-        continue;
-      // `proxy1` and `proxy2` have the same caching key, but serve different credentials.
-      // We have to bust HTTP Auth Cache everytime there's a request that will use either of the proxies.
-      this._proxiesWithClashingAuthCacheKeys.add(proxy1);
-      this._proxiesWithClashingAuthCacheKeys.add(proxy2);
+      // These have the same caching key, but not all the same credentials.
+      // We have to bust HTTP Auth Cache everytime there's a request that will use any of them.
+      for (const proxy of proxies)
+        this._proxiesWithClashingAuthCacheKeys.add(proxy);
     }
   }
 
@@ -499,19 +528,32 @@ export class TargetRegistry {
   getProxyInfo(channel) {
     const loadInfo = channel.loadInfo;
     const originAttributes = loadInfo && loadInfo.originAttributes;
-    const browserContext = originAttributes ? this.browserContextForUserContextId(originAttributes.userContextId) : null;
+    const userContextId = originAttributes ? originAttributes.userContextId : 0;
+    const browserContext = originAttributes ? this.browserContextForUserContextId(userContextId) : null;
+    const contextProxy = browserContext ? browserContext._proxy : this._closedContexts.get(userContextId)?.proxy;
     // Prefer context proxy and fallback to browser-level proxy.
-    let proxyInfo = (browserContext && browserContext._proxy) || this._browserProxy;
+    let proxyInfo = contextProxy || this._browserProxy;
     // Camoucat: with proxies on contexts only, the browser's own traffic (the
     // push websocket every context shares, media plugin update checks) went
     // out direct, from this machine's address. It takes the first proxied
     // context's proxy instead, for the browser's life, so it never moves as
-    // contexts open and close. A page's own request keeps its context's choice.
-    if (!proxyInfo && !belongsToPage(loadInfo))
+    // contexts open and close. A page's own request keeps its context's choice,
+    // open or closed; in a container no context ever had, it has none to keep.
+    const isUnowned = userContextId && !browserContext && !this._closedContexts.has(userContextId);
+    if (!proxyInfo && (isUnowned || !belongsToPage(loadInfo)))
       proxyInfo = this._sharedTrafficContext?._proxy || null;
     if (!proxyInfo || proxyInfo.bypass.some(domainSuffix => channel.URI.host.endsWith(domainSuffix)))
       return null;
     return proxyInfo;
+  }
+
+  // The extra headers of the context, open or closed, that has a container.
+  // Container 0 is the browser's own as well, and its requests are not a page's.
+  extraHTTPHeadersForContainer(userContextId) {
+    if (!userContextId)
+      return [];
+    const context = this.browserContextForUserContextId(userContextId) || this._closedContexts.get(userContextId);
+    return context?.extraHTTPHeaders || [];
   }
 
   defaultContext() {
@@ -1610,6 +1652,7 @@ class BrowserContext {
     this._permissions = new Map();
     this._registry._browserContextIdToBrowserContext.set(this.browserContextId, this);
     this._registry._userContextIdToBrowserContext.set(this.userContextId, this);
+    this._registry._closedContexts.delete(this.userContextId);
     this._proxy = null;
     // Camoucat: credentials for this context's SOCKS5 proxy (takeProxyAuth).
     this._proxyAuth = null;
@@ -1688,6 +1731,7 @@ class BrowserContext {
     }
     this._registry._browserContextIdToBrowserContext.delete(this.browserContextId);
     this._registry._userContextIdToBrowserContext.delete(this.userContextId);
+    this._registry._closedContexts.set(this.userContextId, {proxy: this._proxy, extraHTTPHeaders: this.extraHTTPHeaders});
     this._registry._updateProxiesWithSameAuthCacheAndDifferentCredentials();
     this._resolveDestroyed();
   }
