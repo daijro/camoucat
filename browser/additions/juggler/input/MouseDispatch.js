@@ -151,14 +151,14 @@ export class MouseDispatch {
    * page() is its WindowGlobalParent, asked each time. A page that replaced
    * another one across processes, or came back from the back/forward cache,
    * has the mouse only once it is composited; before that an event goes to the
-   * page it replaced, which is hidden or gone. Returns false when that has not
-   * happened in time.
+   * page it replaced, which is hidden or gone. inFront() tells whether the
+   * page's tab has the window. Returns false when that has not happened in time.
    */
-  async hasPointer(x, y, page, deadlineMs = kAckDeadlineMs) {
+  async hasPointer(x, y, page, deadlineMs = kAckDeadlineMs, inFront = () => true) {
     for (const end = Date.now() + deadlineMs; ;) {
       this._remeasure();
       const at = this.toAbsolute(x, y);
-      if (this._win.windowUtils.jugglerMouseReaches(at.x, at.y, page() ?? null))
+      if (inFront() && this._win.windowUtils.jugglerMouseReaches(at.x, at.y, page() ?? null))
         return true;
       if (Date.now() >= end)
         return false;

@@ -873,11 +873,13 @@ export class PageTarget {
   }
 
   // An add-on's new tab can take the front after activateAndRun gave it to
-  // this one.
+  // this one. Returns whether this tab is in front: until Firefox has finished
+  // the switch, the page takes no mouse input, though it may be on screen.
   keepSelected() {
     const {gBrowser} = this._window;
     if (gBrowser.selectedTab !== this._tab)
       gBrowser.selectedTab = this._tab;
+    return !gBrowser._switcher || gBrowser._switcher.visibleTab === this._tab;
   }
 
   frameIdToBrowsingContext(frameId) {

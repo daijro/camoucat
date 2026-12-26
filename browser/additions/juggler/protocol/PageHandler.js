@@ -948,11 +948,8 @@ export class PageHandler {
   async _pageHasPointer(win, {x, y}, type) {
     const browser = this._pageTarget._linkedBrowser;
     const dispatch = MouseDispatch.forBrowser(win, browser, {});
-    const page = () => {
-      this._pageTarget.keepSelected();
-      return browser.browsingContext?.currentWindowGlobal;
-    };
-    if (!await dispatch.hasPointer(x, y, page)) {
+    const page = () => browser.browsingContext?.currentWindowGlobal;
+    if (!await dispatch.hasPointer(x, y, page, kAckDeadlineMs, () => this._pageTarget.keepSelected())) {
       dump(`[juggler] WARN ${type} at (${x}, ${y}) dropped: the page is still not on screen after ${kAckDeadlineMs}ms\n`);
       return false;
     }
