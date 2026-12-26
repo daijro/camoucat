@@ -327,19 +327,19 @@ run preflights every target regardless.
 ## Releases
 
 One workflow, [`release.yml`](../.github/workflows/release.yml), makes every
-browser release, on a **train**: on the 1st and 15th of each month the newest
-browser **prerelease** is promoted to **stable**, and a new prerelease is cut
-from `main`. Merges are tested by `tests.yml` but not released, so users see two
-releases a month rather than one per merge. The same run publishes the
+browser release, on **Firefox's schedule**, with stable one version behind: the
+newest **prerelease** follows the newest Firefox, and once Firefox moves to the
+next major version, the prerelease of the version before it is promoted to
+**stable**. Merges are tested by `tests.yml` but not released. The same run publishes the
 `camoucat` wrapper ([The driver](#the-driver)) when anything it ships changed:
 `<next>bN` to PyPI and `<next>-beta.N` to npm `next` on a cut, `X.Y.Z` to PyPI
 and npm `latest` on a `vX.Y.Z` tag. The driver itself is released from
 camoucore, after the browser it needs.
 
 ```
-1st and 15th ─► plan ──────────────► hand-off ─────────────────────► cut
- (schedule)    (newest library      (tags vX.Y.Z at the              │
-                prerelease, no open  prerelease's commit and         │
+every 6 h ─► plan ─────────────────► hand-off ─────────────────────► cut
+ (schedule)    (a prerelease is     (tags vX.Y.Z at the              │
+                due, no open         prerelease's commit and         │
                 regression)          dispatches on the tag)          │
                                        │                             │
      ┌─────────────────────────────────┘                             │
@@ -357,8 +357,10 @@ dispatch on main ─► ubo ─► tests ─► plan ─► build-browser ─►
 
 | Rule | Detail |
 |---|---|
-| The train | The scheduled run finds the newest library prerelease, creates its stable tag at the commit it was cut from, and dispatches `release.yml` on that tag; then its `cut` job dispatches `release.yml` on `main`. The promotion runs in the tag's run, so it uses the workflow and `ci/` of the commit it releases, never main's, which may have changed since (the train of 2026-12-01 failed that way). With nothing new since the last promotion it promotes nothing; a cut whose browser sources did not change publishes nothing. |
-| A regression holds the train | While an issue labelled `regression` is open, the promotion fails and says which issues hold it; the cut still runs. The label must exist, so an empty answer means "none open", not "nobody could mark one". |
+| The train | Every 6 hours, `ci/upstream_schedule.py` compares Mozilla's current release with the Firefox each library prerelease was built from. A prerelease is due once Firefox is on a newer major version, and has to have been on PyPI or npm for 48 hours. A newer prerelease that is too young is waited for; the one it replaced is not promoted instead. The run creates the stable tag at the commit the prerelease was cut from and dispatches `release.yml` on that tag. The promotion runs in the tag's run, so it uses the workflow and `ci/` of the commit it releases, never main's, which may have changed since (the train of 2026-12-01 failed that way). If Mozilla's answer is missing or malformed, the run fails and changes nothing. |
+| A hole used in attacks | When Firefox fixed one between the stable release and the newest prerelease, that prerelease becomes stable without waiting for the next Firefox, after the same 48 hours and checks. Read from [Mozilla's advisories](https://github.com/mozilla/foundation-security-advisories), which say so in words; "not aware of any attacks in the wild" does not count. |
+| When main is cut | After a promotion, and once main builds a newer Firefox than the newest library release (once per commit; re-run a failed cut by hand). Other merges wait for the next Firefox or a cut by hand. A cut whose browser sources did not change publishes no browser. |
+| A regression holds the train | While an issue labelled `regression` is open, nothing is promoted, and the run's log says which issues hold it; main is still cut when it moves to a newer Firefox. The label must exist, so an empty answer means "none open", not "nobody could mark one". |
 | Out of cycle | Run the Release workflow by hand on `main` (`gh workflow run release.yml --ref main`) to cut a prerelease now. To promote one now, push its stable tag (`vX.Y.Z`, the prerelease's version without `bN`) at the commit its `vX.Y.ZbN` tag points to. |
 | Only a tested commit is released | A cut calls `tests.yml` on its commit and continues only if it passes. A promotion requires `All tests passed` on the commit its release was built from, and that commit on `main`. |
 | The browser is built only when its sources changed | `ci.browser_inputs.source_digest()` hashes the browser's sources. Each browser release carries a `manifest.json` with that digest, its commit, and the interface it speaks (`browser/INTERFACE`). A matching release is reused; otherwise `plan` takes the next unused `beta.N`. Nothing is committed: `ci.release set-build` writes the number into the build's tree. |
