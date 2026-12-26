@@ -25,6 +25,8 @@
  * the build if it does. See docs/input-dispatch.md.
  */
 
+const {setTimeout} = ChromeUtils.importESModule('resource://gre/modules/Timer.sys.mjs');
+
 /**
  * How long to wait for a juggler-mouse-event-hit-renderer ack before giving up.
  *
@@ -144,6 +146,26 @@ export class MouseDispatch {
     return axis(y, this._box.top).flatMap(py => xs.map(px => ({x: px, y: py})));
   }
 
+  /**
+   * Wait until the compositor gives the mouse at a relative point to a page:
+   * page() is its WindowGlobalParent, asked each time. A page that replaced
+   * another one across processes, or came back from the back/forward cache,
+   * has the mouse only once it is composited; before that an event goes to the
+   * page it replaced, which is hidden or gone. inFront() tells whether the
+   * page's tab has the window. Returns false when that has not happened in time.
+   */
+  async hasPointer(x, y, page, deadlineMs = kAckDeadlineMs, inFront = () => true) {
+    for (const end = Date.now() + deadlineMs; ;) {
+      this._remeasure();
+      const at = this.toAbsolute(x, y);
+      if (inFront() && this._win.windowUtils.jugglerMouseReaches(at.x, at.y, page() ?? null))
+        return true;
+      if (Date.now() >= end)
+        return false;
+      await new Promise(resolve => setTimeout(resolve, 2));
+    }
+  }
+
   /** Relative point -> absolute, snapped clear of both of the element's edges. */
   toAbsolute(x, y) {
     return {
@@ -237,7 +259,7 @@ export class MouseDispatch {
     const arrival = eventType === 'mousemove' ? 'mousequeued' : eventType;
     const ack = await watcher.ensureEventWithin(
       arrival, deadlineMs, eventObject => eventObject.jugglerEventId === jugglerEventId);
-    if (!ack)
+    if (!ack && !watcher.abandoned)
       warnUndelivered(eventType, x, y, this._box, deadlineMs);
     return ack;
   }
@@ -262,7 +284,7 @@ export class MouseDispatch {
         const ack = await deliveryWatcher.ensureEventWithin(
           'mousemove', kAckDeadlineMs, eventObject => eventObject.jugglerEventId === queued.jugglerEventId)
           .catch(() => true);
-        if (!ack)
+        if (!ack && !deliveryWatcher.abandoned)
           dump(`[juggler] WARN a queued mousemove at (${x}, ${y}) had not reached the page after ${kAckDeadlineMs}ms; going on\n`);
         return ack;
       },
@@ -297,7 +319,12 @@ export class MouseDispatch {
     this._sendAbsolute('mouseover', absX, absY);
   }
 
-  /** Wheel events take the same conversion; they are not acked. */
+  /**
+   * Wheel events take the same conversion; they are not acked. ASYNC_ENABLED
+   * sends them through the compositor, as the widget sends a real one: it
+   * scrolls what is under the pointer, and a cross-site iframe there gets the
+   * event. Without it the page around the iframe did.
+   */
   sendWheel(x, y, {deltaX, deltaY, deltaZ, deltaMode, lineOrPageDeltaX, lineOrPageDeltaY, nativeNotches = false}) {
     const {x: absX, y: absY} = this.toAbsolute(x, y);
     const utils = this._win.windowUtils;
@@ -316,6 +343,6 @@ export class MouseDispatch {
       this._args.modifiers,
       lineOrPageDeltaX,
       lineOrPageDeltaY,
-      nativeNotches ? utils.WHEEL_EVENT_NATIVE_NOTCHES : 0);
+      utils.WHEEL_EVENT_ASYNC_ENABLED | (nativeNotches ? utils.WHEEL_EVENT_NATIVE_NOTCHES : 0));
   }
 }

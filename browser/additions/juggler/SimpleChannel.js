@@ -25,6 +25,8 @@ class SimpleChannel {
     this._disposed = false;
 
     this._bufferedResponses = new Map();
+    // Requests sent once whose handler has yet to finish.
+    this._runningRequests = new Set();
     // This is a "unique" identifier of this end of the channel. Two SimpleChannel instances
     // on the same end of the channel (e.g. two content processes) must not have the same id.
     // This way, the other end can distinguish between the old peer with a new transport and a new peer.
@@ -92,8 +94,21 @@ class SimpleChannel {
     if (this._ready)
       return;
     this._ready = true;
-    for (const { message } of this._pendingMessages.values())
-      this.transport.sendMessage(message);
+    for (const [id, pending] of this._pendingMessages) {
+      // The other end that was sent this is gone, and what it was to do once
+      // went with it.
+      if (pending.once && pending.sentToUID !== undefined && pending.sentToUID !== this._connectedToUID) {
+        this._pendingMessages.delete(id);
+        pending.resolve();
+        continue;
+      }
+      this._transmit(pending);
+    }
+  }
+
+  _transmit(pending) {
+    pending.sentToUID = this._connectedToUID;
+    this.transport.sendMessage(pending.message);
   }
 
   dispose() {
@@ -119,8 +134,13 @@ class SimpleChannel {
   connect(namespace) {
     const connectorId = ++this._connectorId;
     return {
-      send: (...args) => this._send(namespace, connectorId, ...args),
-      emit: (...args) => void this._send(namespace, connectorId, ...args).catch(e => {}),
+      send: (...args) => this._send(namespace, connectorId, false, ...args),
+      // For input. A request whose answer has not come when the other end is
+      // replaced is sent to the new one, and one still running when only the
+      // transport is replaced is run again. This one runs at most once: a page
+      // would otherwise be typed what the page before it was, or typed it twice.
+      sendOnce: (...args) => this._send(namespace, connectorId, true, ...args),
+      emit: (...args) => void this._send(namespace, connectorId, false, ...args).catch(e => {}),
       dispose: () => this._rejectCallbacksFromConnector(connectorId),
     };
   }
@@ -148,20 +168,21 @@ class SimpleChannel {
   /**
    * @param {string} namespace
    * @param {number} connectorId
+   * @param {boolean} once
    * @param {string} methodName
    * @param {...*} params
    * @return {!Promise<*>}
    */
-  async _send(namespace, connectorId, methodName, ...params) {
+  async _send(namespace, connectorId, once, methodName, ...params) {
     if (this._disposed)
       throw new Error(`ERROR: channel ${this._name} is already disposed! Cannot send "${methodName}" to "${namespace}"`);
     const id = ++this._messageId;
-    const message = {requestId: id, methodName, params, namespace};
+    const message = {requestId: id, methodName, params, namespace, once};
     const promise = new Promise((resolve, reject) => {
-      this._pendingMessages.set(id, {connectorId, resolve, reject, methodName, namespace, message});
+      this._pendingMessages.set(id, {connectorId, once, resolve, reject, methodName, namespace, message});
     });
     if (this._ready)
-      this.transport.sendMessage(message);
+      this._transmit(this._pendingMessages.get(id));
     return promise;
   }
 
@@ -176,7 +197,7 @@ class SimpleChannel {
       //    In this case, we MUST NOT clear `this._bufferedResponses` since they are used
       //    to address the double-dispatch issue.
       if (this._connectedToUID !== data.uid)
-        this._bufferedResponses.clear();
+        this._forgetRequests();
       this._connectedToUID = data.uid;
       this.transport.sendMessage({ ack: 'READY_ACK', uid: this._uid });
       this._markAsReady();
@@ -184,7 +205,7 @@ class SimpleChannel {
     }
     if (data?.ack === 'READY_ACK') {
       if (this._connectedToUID !== data.uid)
-        this._bufferedResponses.clear();
+        this._forgetRequests();
       this._connectedToUID = data.uid;
       this._markAsReady();
       return;
@@ -197,6 +218,11 @@ class SimpleChannel {
       this._bufferedIncomingMessages.push(data);
     else
       this._onMessageInternal(data);
+  }
+
+  _forgetRequests() {
+    this._bufferedResponses.clear();
+    this._runningRequests.clear();
   }
 
   async _onMessageInternal(data) {
@@ -224,6 +250,9 @@ class SimpleChannel {
         this.transport.sendMessage(this._bufferedResponses.get(data.requestId));
         return;
       }
+      // Its handler is still at it, and answers over the new transport.
+      if (this._runningRequests.has(data.requestId))
+        return;
 
       const namespace = data.namespace;
       const handler = this._handlers.get(namespace);
@@ -238,6 +267,8 @@ class SimpleChannel {
       }
       let response;
       const connectedToUID = this._connectedToUID;
+      if (data.once)
+        this._runningRequests.add(data.requestId);
       try {
         const result = await method.call(handler, ...data.params);
         response = {responseId: data.requestId, result};
@@ -248,6 +279,7 @@ class SimpleChannel {
       // We only need to buffer & send response if we are connected to the same
       // end.
       if (connectedToUID === this._connectedToUID) {
+        this._runningRequests.delete(data.requestId);
         this._bufferedResponses.set(data.requestId, response);
         this.transport.sendMessage(response);
       }

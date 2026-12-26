@@ -1,0 +1,180 @@
+diff --git a/dom/security/nsHTTPSOnlyUtils.cpp b/dom/security/nsHTTPSOnlyUtils.cpp
+index 051b13e673..358319b918 100644
+--- a/dom/security/nsHTTPSOnlyUtils.cpp
++++ b/dom/security/nsHTTPSOnlyUtils.cpp
+@@ -10,6 +10,7 @@
+ #include "mozilla/NullPrincipal.h"
+ #include "mozilla/OriginAttributes.h"
+ #include "mozilla/StaticPrefs_dom.h"
++#include "mozilla/StaticPrefs_network.h"
+ #include "mozilla/StoragePrincipalHelper.h"
+ #include "mozilla/TimeStamp.h"
+ #include "mozilla/extensions/WebExtensionPolicy.h"
+@@ -17,6 +18,7 @@
+ #include "mozilla/net/DNS.h"
+ #include "nsContentUtils.h"
+ #include "nsDNSPrefetch.h"
++#include "nsICancelable.h"
+ #include "nsIEffectiveTLDService.h"
+ #include "nsIHttpChannel.h"
+ #include "nsIHttpChannelInternal.h"
+@@ -24,6 +26,9 @@
+ #include "nsILoadInfo.h"
+ #include "nsIPermissionManager.h"
+ #include "nsIPrincipal.h"
++#include "nsIProtocolProxyService2.h"
++#include "nsIProxiedChannel.h"
++#include "nsIProxyInfo.h"
+ #include "nsIRedirectHistoryEntry.h"
+ #include "nsIScriptError.h"
+ #include "nsIURIMutator.h"
+@@ -1010,7 +1015,7 @@ uint32_t nsHTTPSOnlyUtils::GetStatusForSubresourceLoad(
+ 
+ NS_IMPL_ISUPPORTS_INHERITED(TestHTTPAnswerRunnable, mozilla::Runnable,
+                             nsIStreamListener, nsIInterfaceRequestor,
+-                            nsITimerCallback)
++                            nsITimerCallback, nsIProtocolProxyCallback)
+ 
+ TestHTTPAnswerRunnable::TestHTTPAnswerRunnable(
+     nsIURI* aURI, mozilla::net::DocumentLoadListener* aDocumentLoadListener)
+@@ -1140,36 +1145,75 @@ TestHTTPAnswerRunnable::GetInterface(const nsIID& aIID, void** aResult) {
+   return QueryInterface(aIID, aResult);
+ }
+ 
++void TestHTTPAnswerRunnable::LookUpHTTPSRR() {
++  nsCOMPtr<nsIChannel> channel = mDocumentLoadListener->GetChannel();
++  nsCOMPtr<nsIProxiedChannel> proxied = do_QueryInterface(channel);
++  nsCOMPtr<nsIProxyInfo> proxyInfo;
++  if (proxied) {
++    (void)proxied->GetProxyInfo(getter_AddRefs(proxyInfo));
++  }
++  nsCOMPtr<nsIProtocolProxyService> pps =
++      mozilla::components::ProtocolProxy::Service();
++  nsCOMPtr<nsIProtocolProxyService2> pps2 = do_QueryInterface(pps);
++  if (proxyInfo || !pps2 || pps2->IsEffectivelyDirect()) {
++    (void)OnProxyAvailable(nullptr, channel, proxyInfo, NS_OK);
++    return;
++  }
++  // Camoucat: this task can run before the channel's proxy is resolved, and an
++  // intercepted channel never has one. Without a proxy the channel says that
++  // this machine resolves names, so the proxy is asked for first.
++  nsCOMPtr<nsICancelable> request;
++  (void)pps2->AsyncResolve2(channel, 0, this, nullptr, getter_AddRefs(request));
++}
++
+ NS_IMETHODIMP
+-TestHTTPAnswerRunnable::Run() {
+-  {
+-    // Before we start our timer we kick of a DNS request for HTTPS RR. If we
+-    // find a HTTPS RR we will not downgrade later.
+-    nsCOMPtr<nsIChannel> origChannel = mDocumentLoadListener->GetChannel();
++TestHTTPAnswerRunnable::OnProxyAvailable(nsICancelable* aRequest,
++                                         nsIChannel* aChannel,
++                                         nsIProxyInfo* aProxyInfo,
++                                         nsresult aStatus) {
++  // Nothing is known of the proxy, so this machine must not be asked.
++  if (NS_FAILED(aStatus)) {
++    return NS_OK;
++  }
++
++  // If the channel will be proxied and the proxy is responsible for DNS
++  // resolution, skip the HTTPS RR lookup to avoid leaking the host name
++  if (aProxyInfo &&
++      !mozilla::StaticPrefs::network_dns_force_use_https_rr()) {
++    nsAutoCString type;
++    uint32_t flags = 0;
++    (void)aProxyInfo->GetType(type);
++    (void)aProxyInfo->GetFlags(&flags);
++    bool socks = type.EqualsLiteral("socks") || type.EqualsLiteral("socks4");
++    if (!type.EqualsLiteral("direct") &&
++        (!socks || (flags & nsIProxyInfo::TRANSPARENT_PROXY_RESOLVES_HOST))) {
++      return NS_OK;
++    }
++  }
++
++  nsCOMPtr<nsIHttpChannelInternal> internalChannel =
++      do_QueryInterface(aChannel);
++  uint32_t caps;
++  if (internalChannel && NS_SUCCEEDED(internalChannel->GetCaps(&caps))) {
+     mozilla::OriginAttributes originAttributes;
+     mozilla::StoragePrincipalHelper::GetOriginAttributesForHTTPSRR(
+-        origChannel, originAttributes);
++        aChannel, originAttributes);
+     RefPtr<nsDNSPrefetch> resolver =
+-        new nsDNSPrefetch(mURI, originAttributes, origChannel->GetTRRMode());
+-    nsCOMPtr<nsIHttpChannelInternal> internalChannel =
+-        do_QueryInterface(origChannel);
+-    // If the channel will be proxied and the proxy is responsible for DNS
+-    // resolution, skip the HTTPS RR lookup to avoid leaking the host name
+-    nsIHttpChannelInternal::ProxyDNSStrategy dnsStrategy =
+-        nsIHttpChannelInternal::PROXY_DNS_STRATEGY_ORIGIN;
+-    if (internalChannel) {
+-      (void)internalChannel->GetProxyDNSStrategy(&dnsStrategy);
+-    }
+-    uint32_t caps;
+-    if (dnsStrategy != nsIHttpChannelInternal::PROXY_DNS_STRATEGY_PROXY &&
+-        internalChannel && NS_SUCCEEDED(internalChannel->GetCaps(&caps))) {
+-      (void)resolver->FetchHTTPSSVC(
+-          caps & NS_HTTP_REFRESH_DNS, false,
+-          [self = RefPtr{this}](nsIDNSHTTPSSVCRecord* aRecord) {
+-            self->mHasHTTPSRR = (aRecord != nullptr);
+-          });
+-    }
++        new nsDNSPrefetch(mURI, originAttributes, aChannel->GetTRRMode());
++    (void)resolver->FetchHTTPSSVC(
++        caps & NS_HTTP_REFRESH_DNS, false,
++        [self = RefPtr{this}](nsIDNSHTTPSSVCRecord* aRecord) {
++          self->mHasHTTPSRR = (aRecord != nullptr);
++        });
+   }
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++TestHTTPAnswerRunnable::Run() {
++  // Before we start our timer we kick of a DNS request for HTTPS RR. If we
++  // find a HTTPS RR we will not downgrade later.
++  LookUpHTTPSRR();
+ 
+   // Wait N milliseconds to give the original https request a heads start
+   // before firing up this http request in the background. If the https request
+diff --git a/dom/security/nsHTTPSOnlyUtils.h b/dom/security/nsHTTPSOnlyUtils.h
+index 36b4db33f1..8a0d3a8e3d 100644
+--- a/dom/security/nsHTTPSOnlyUtils.h
++++ b/dom/security/nsHTTPSOnlyUtils.h
+@@ -6,6 +6,7 @@
+ #define nsHTTPSOnlyUtils_h_
+ 
+ #include "mozilla/net/DocumentLoadListener.h"
++#include "nsIProtocolProxyCallback.h"
+ #include "nsIScriptError.h"
+ #include "nsISupports.h"
+ 
+@@ -288,7 +289,8 @@ class nsHTTPSOnlyUtils {
+ class TestHTTPAnswerRunnable final : public mozilla::Runnable,
+                                      public nsIStreamListener,
+                                      public nsIInterfaceRequestor,
+-                                     public nsITimerCallback {
++                                     public nsITimerCallback,
++                                     public nsIProtocolProxyCallback {
+  public:
+   // TestHTTPAnswerRunnable needs to implement all these channel related
+   // interfaces because otherwise our Necko code is not happy, but we
+@@ -299,6 +301,7 @@ class TestHTTPAnswerRunnable final : public mozilla::Runnable,
+   NS_DECL_NSISTREAMLISTENER
+   NS_DECL_NSIINTERFACEREQUESTOR
+   NS_DECL_NSITIMERCALLBACK
++  NS_DECL_NSIPROTOCOLPROXYCALLBACK
+ 
+   explicit TestHTTPAnswerRunnable(
+       nsIURI* aURI, mozilla::net::DocumentLoadListener* aDocumentLoadListener);
+@@ -315,6 +318,9 @@ class TestHTTPAnswerRunnable final : public mozilla::Runnable,
+    */
+   static bool IsBackgroundRequestRedirected(nsIHttpChannel* aChannel);
+ 
++  // Looks up the HTTPS RR of mURI, unless a proxy resolves its name.
++  void LookUpHTTPSRR();
++
+   RefPtr<nsIURI> mURI;
+   // We're keeping a reference to DocumentLoadListener instead of a specific
+   // channel, because the current top-level channel can change (for example

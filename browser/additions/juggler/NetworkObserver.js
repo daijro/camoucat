@@ -26,6 +26,9 @@ const StorageStream = CC('@mozilla.org/storagestream;1', 'nsIStorageStream', 'in
 
 // Cap response storage with 100Mb per tracked tab.
 const MAX_RESPONSE_STORAGE_SIZE = 100 * 1024 * 1024;
+// What an entry takes besides its body, as measured. Without it a page that
+// polls for empty responses (a tracker's pings) never reaches the cap.
+const RESPONSE_ENTRY_SIZE = 250;
 
 // Firefox keeps far fewer pages than this in the bfcache.
 const MAX_DOCUMENT_EXCHANGES = 50;
@@ -209,6 +212,9 @@ class NetworkRequest {
       overrideRequestHeaders(httpChannel, this._overriddenHeadersForRedirect, this._originalHeaderOrder);
     else if (this._pageNetwork)
       appendExtraHTTPHeaders(httpChannel, this._pageNetwork.combinedExtraHTTPHeaders());
+    else if (browsingContext)
+      // Camoucat: a page's last beacon can come once the page is gone.
+      appendExtraHTTPHeaders(httpChannel, this._networkObserver._targetRegistry.extraHTTPHeadersForContainer(loadInfo.originAttributes.userContextId));
 
     this._responseBodyChunks = [];
 
@@ -332,10 +338,17 @@ class NetworkRequest {
       if (canceled)
         return;
       const hasAuth = this.promptAuth(aChannel, level, authInfo);
-      if (hasAuth)
-        aCallback.onAuthAvailable(aContext, authInfo);
-      else
+      if (!hasAuth) {
         aCallback.onAuthCancelled(aContext, true);
+        return;
+      }
+      aCallback.onAuthAvailable(aContext, authInfo);
+      // Camoucat: it is cached now, for every context. A request of another
+      // one that already has its proxy would be sent with this username.
+      const registry = this._networkObserver._targetRegistry;
+      if ((authInfo.flags & Ci.nsIAuthInformation.AUTH_PROXY) &&
+          registry.shouldBustHTTPAuthCacheForProxy(registry.getProxyInfo(aChannel), aChannel))
+        Services.obs.notifyObservers(null, "net:clear-active-logins");
     });
     return {
       QueryInterface: ChromeUtils.generateQI([Ci.nsICancelable]),
@@ -725,8 +738,14 @@ export class NetworkObserver {
           proxyFilter.onProxyFilterResult(defaultProxyInfo);
           return;
         }
-        if (this._targetRegistry.shouldBustHTTPAuthCacheForProxy(proxy))
+        if (this._targetRegistry.shouldBustHTTPAuthCacheForProxy(proxy, channel))
           Services.obs.notifyObservers(null, "net:clear-active-logins");
+        // Camoucat: the DoH request itself, and a context's own proxy (whose
+        // names the launch proxy's DoH must not see), are resolved at the exit.
+        const resolvesHost =
+            this._targetRegistry.carriesDoH(proxy) &&
+            !channel.QueryInterface(Ci.nsIHttpChannelInternal).isTRRServiceChannel
+                ? 0 : Ci.nsIProxyInfo.TRANSPARENT_PROXY_RESOLVES_HOST;
         // Camoucat: a SOCKS5 proxy gets its username and password (RFC 1929);
         // Firefox takes credentials for SOCKS proxies only.
         if (proxy.type === 'socks' && (proxy.username || proxy.password)) {
@@ -738,7 +757,7 @@ export class NetworkObserver {
               proxy.password || '',
               '', /* aProxyAuthorizationHeader */
               '', /* aConnectionIsolationKey */
-              Ci.nsIProxyInfo.TRANSPARENT_PROXY_RESOLVES_HOST, /* aFlags */
+              resolvesHost, /* aFlags */
               UINT32_MAX, /* aFailoverTimeout */
               null, /* failover proxy */
           ));
@@ -750,7 +769,7 @@ export class NetworkObserver {
             proxy.port,
             '', /* aProxyAuthorizationHeader */
             '', /* aConnectionIsolationKey */
-            Ci.nsIProxyInfo.TRANSPARENT_PROXY_RESOLVES_HOST, /* aFlags */
+            resolvesHost, /* aFlags */
             UINT32_MAX, /* aFailoverTimeout */
             null, /* failover proxy */
         ));
@@ -1060,15 +1079,14 @@ class ResponseStorage {
     this._totalSize = 0;
     this._maxResponseSize = maxResponseSize;
     this._maxTotalSize = maxTotalSize;
+    // requestId => response, oldest first.
     this._responses = new Map();
+    this._hasEvicted = false;
   }
 
   addResponseBody(request, body) {
     if (body.length > this._maxResponseSize) {
-      this._responses.set(request.requestId, {
-        evicted: true,
-        body: '',
-      });
+      this._store(request.requestId, {evicted: true, body: ''});
       return;
     }
     let encodings = [];
@@ -1085,30 +1103,38 @@ class ResponseStorage {
         return normalized && normalized !== 'identity' && normalized !== 'x-identity';
       });
     }
-    this._responses.set(request.requestId, {body, encodings});
-    this._totalSize += body.length;
-    if (this._totalSize > this._maxTotalSize) {
-      for (let [requestId, response] of this._responses) {
-        this._totalSize -= response.body.length;
-        response.body = '';
-        response.evicted = true;
-        if (this._totalSize < this._maxTotalSize)
-          break;
-      }
+    this._store(request.requestId, {body, encodings});
+  }
+
+  _store(requestId, response) {
+    this._drop(requestId);
+    this._responses.set(requestId, response);
+    this._totalSize += response.body.length + RESPONSE_ENTRY_SIZE;
+    while (this._totalSize > this._maxTotalSize) {
+      this._drop(this._responses.keys().next().value);
+      this._hasEvicted = true;
     }
+  }
+
+  _drop(requestId) {
+    const response = this._responses.get(requestId);
+    if (!response)
+      return;
+    this._responses.delete(requestId);
+    this._totalSize -= response.body.length + RESPONSE_ENTRY_SIZE;
   }
 
   shareResponse(requestId, otherRequestId) {
     const response = this._responses.get(requestId);
     if (response)
-      this._responses.set(otherRequestId, response);
+      this._store(otherRequestId, response);
   }
 
   getBase64EncodedResponse(requestId) {
     const response = this._responses.get(requestId);
-    if (!response)
+    if (!response && !this._hasEvicted)
       throw new Error(`Request "${requestId}" is not found`);
-    if (response.evicted)
+    if (!response || response.evicted)
       return {base64body: '', evicted: true};
     let result = response.body;
     if (response.encodings && response.encodings.length) {

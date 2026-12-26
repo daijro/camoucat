@@ -121,7 +121,30 @@ input gate opens: `dom.input_events.security.minTimeElapsedInMS` (100 ms) after
 synthesized for tests, which the gate exempts, so they reached a page earlier
 than any person's could; its wheel is not exempt, so a wheel straight after
 `goto` lost notches. Every input command now waits for the gate once per
-document (`PageHandler._awaitUserInputGate`). Guard: `juggler-input-gate.py`.
+document (`PageHandler._awaitUserInputGate`), and again after the page comes
+back from the back/forward cache, which closes the gate. It asks Firefox
+(`nsIDOMWindowUtils.jugglerAcceptsInput`) rather than counting ticks itself: a
+page that was busy while it loaded owes them after the time has passed. Guard:
+`juggler-input-gate.py`.
+
+## The page on screen
+
+A mouse event goes to the page the compositor shows at its point. When a page
+replaces another across processes, or comes back from the back/forward cache,
+the compositor shows the old one until the new one is composited. A click right
+after `goto` or `go_back` then went to the hidden page: it was lost, and
+waited out two ack deadlines (10 s) when that page's process no longer
+answered. So a mouse or wheel command first waits until the hit test names the
+browser's present page (`MouseDispatch.hasPointer`,
+`nsIDOMWindowUtils.jugglerMouseReaches`), and is dropped with a warning if that
+takes longer than `kAckDeadlineMs`. A new frame of another process gets the
+same wait, up to a second. While it waits, the page's tab is kept in front, and the wait lasts until
+Firefox has finished switching to it: an add-on that may open tabs can take the
+front after `activateAndRun` gave it to the page (`PageTarget.keepSelected`,
+guard `addon-tabs-while-driven.py`). The reverse holds too: once the page has
+another document, the waits for acks from the last one end
+(`EventWatcher.abandon`) instead of running out the deadline. Guard:
+`juggler-input-new-page.py`.
 
 ## Move coalescing
 
@@ -318,6 +341,13 @@ mouse on Linux or Windows here; the Windows recordings (`win-i9-intel`,
 (`deltaMode` 0), a shape `mouse.wheel` does not produce.
 `browser/tests/playwright/patches/driven-wheel-notches.py` checks each shape.
 
+A wheel event takes the compositor's way too (`WHEEL_EVENT_ASYNC_ENABLED`), as
+the widget sends a real one. The compositor scrolls what is under the pointer,
+and the event goes to the frame that scrolls: a cross-site iframe, or the page
+around one that has nothing to scroll. Both were the same with an XTest wheel
+on Xvfb. Without it every wheel event went to the page's own process, and the
+page scrolled under an iframe that should have.
+
 ## Pasted text
 
 Playwright's `fill()` and `keyboard.insert_text()` send `Page.insertText`. A
@@ -359,6 +389,20 @@ like) are not clicked, and neither is a field another element covers, which a
 person could not click either: `fill()` works on it as Playwright's does.
 `fill()` still selects the field's text with `select()` first.
 `browser/tests/playwright/patches/driven-fill-paste.py` checks the events.
+
+### When the page goes away under the keys
+
+A paste takes about 200 ms and a capital leads with Shift, so a page can reload,
+move on, or remove the frame being typed into in the middle of one command. The
+keys go with the document they were for: after each pause `PageAgent` checks
+that the document is still the one shown (`isShown`), and if not it lets go of
+the modifier without an event and returns. The next document gets no key press
+and no text, and the command does not fail. `Page.insertText` and
+`Page.dispatchKeyEvent` go through `SimpleChannel`'s `sendOnce`: other commands
+without an answer are sent again when the page's process or its transport
+changes, and these would then be typed into the next page, or twice into the
+same one. `browser/tests/playwright/patches/driven-keys-page-change.py` cuts a
+paste and a capital at every key.
 
 ## Screenshots
 

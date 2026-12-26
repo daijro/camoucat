@@ -579,7 +579,7 @@ export class PageAgent {
   // Camoucat: resolves once this process's top document accepts user input
   // (PageHandler._awaitUserInputGate): minTimeElapsedInMS after readyState
   // became "loading" (performance.timing.domLoading, the same moment as
-  // Document::mLoadingOrRestoredFromBFCacheTimeStamp), then a refresh tick.
+  // Document::mLoadingOrRestoredFromBFCacheTimeStamp), then minNumTicks.
   // The initial about:blank is exempt, as in nsPresContext.
   async _awaitUserInputGate() {
     const win = this._frameTree.mainFrame().domWindow();
@@ -591,21 +591,19 @@ export class PageAgent {
     const gateMs = Services.prefs.getIntPref('dom.input_events.security.minTimeElapsedInMS', 100);
     // +2: performance.now() is clamped to the timer precision.
     const waitMs = gateMs + 2 - (win.performance.now() - (timing.domLoading - timing.navigationStart));
-    if (waitMs <= 0)
-      return;
-    await new Promise(resolve => setTimeout(resolve, waitMs));
-    // minNumTicks: a tick after the time has passed; a hidden page's refresh
-    // driver is throttled, and the gate is open for it anyway.
-    await new Promise(resolve => {
-      win.requestAnimationFrame(() => resolve());
-      setTimeout(resolve, 100);
-    });
+    if (waitMs > 0)
+      await pause(waitMs);
+    // The gate counts refresh ticks as well, and a page that was busy while it
+    // loaded, or that comes back from the bfcache, still owes them.
+    for (const end = Date.now() + kGateDeadlineMs; !win.closed && !win.windowUtils.jugglerAcceptsInput && Date.now() < end;)
+      await pause(4);
   }
 
   async _dispatchKeyEvent({type, keyCode, code, key, repeat, location, text}) {
     const frame = this._frameTree.mainFrame();
     const tip = frame.textInputProcessor();
     const KeyboardEvent = frame.domWindow().KeyboardEvent;
+    const document = focusedDocument(frame.domWindow());
     if (key === 'Shift')
       this._realShiftDown = type === 'keydown';
     const autoShift = type === 'keydown' && !this._realShiftDown && !this._autoShiftKey && this._needsShift(text);
@@ -615,6 +613,11 @@ export class PageAgent {
       // A person presses Shift tens of ms before the key it modifies; 0 ms
       // between the two keydowns is a scripted-typing tell.
       await pause(modifierLead());
+      if (!isShown(document)) {
+        this._autoShiftKey = null;
+        this._letGo({key: 'Shift', code: 'ShiftLeft'});
+        return;
+      }
     }
     const shiftKey = this._realShiftDown || !!this._autoShiftKey;
     let keyEvent = new KeyboardEvent("", {
@@ -649,11 +652,27 @@ export class PageAgent {
       if (this._autoShiftKey === key) {
         this._autoShiftKey = null;
         await pause(modifierTrail());
+        if (!isShown(document)) {
+          this._letGo({key: 'Shift', code: 'ShiftLeft'});
+          return;
+        }
         tip.keyup(new KeyboardEvent("", { key: 'Shift', code: 'ShiftLeft', location: 1, keyCode: 16 }), 0);
       }
     } else {
       throw new Error(`Unknown type ${type}`);
     }
+  }
+
+  // Releases a modifier whose press went to a document that is gone. The input
+  // processor outlives the document in one process, and would hold the
+  // modifier over the next one's keys. That document never saw it pressed.
+  _letGo({key, code}) {
+    const frame = this._frameTree.mainFrame();
+    const win = frame?.domWindow();
+    if (!win)
+      return;
+    const tip = frame.textInputProcessor();
+    tip.keyup(new win.KeyboardEvent('', {key, code}), tip.KEY_DONT_DISPATCH_MODIFIER_KEY_EVENT);
   }
 
   async _dispatchTouchEvent({type, touchPoints, modifiers}) {
@@ -775,6 +794,7 @@ export class PageAgent {
       ? {key: 'Meta', code: 'MetaLeft', keyCode: 224, location: 1, repeat: false}
       : {key: 'Control', code: 'ControlLeft', keyCode: 17, location: 1, repeat: false};
     const v = {key: 'v', code: 'KeyV', keyCode: 86, location: 0, repeat: false};
+    const document = focusedDocument(win);
     const field = focusedField(win);
     const editor = field && fieldEditor(field);
     const before = editor && fieldText(field);
@@ -799,15 +819,26 @@ export class PageAgent {
     try {
       // The modifier leads and trails V as Shift does a key (_dispatchKeyEvent).
       await this._dispatchKeyEvent({type: 'keydown', ...modifier});
-      await pause(modifierLead());
-      await this._dispatchKeyEvent({type: 'keydown', ...v});
-      await pause(keyHold());
-      await this._dispatchKeyEvent({type: 'keyup', ...v});
-      await pause(modifierTrail());
-      await this._dispatchKeyEvent({type: 'keyup', ...modifier});
+      // A document that goes away under the keys takes the paste with it: the
+      // next one is not to be typed a "v", nor pasted this text.
+      const steps = [
+        [modifierLead, {type: 'keydown', ...v}],
+        [keyHold, {type: 'keyup', ...v}],
+        [modifierTrail, {type: 'keyup', ...modifier}],
+      ];
+      for (const [delay, step] of steps) {
+        await pause(delay());
+        if (!isShown(document)) {
+          this._letGo(modifier);
+          return;
+        }
+        await this._dispatchKeyEvent(step);
+      }
     } finally {
       events.removeEventListener('keypress', onKeypress, {capture: true, mozSystemGroup: true});
     }
+    if (!isShown(document))
+      return;
     if (error)
       throw error;
     if (!editor || field.readOnly)
@@ -817,14 +848,17 @@ export class PageAgent {
     if (pasted(field, before, text))
       return;
     await this._typeText(text, field);
-    if (fieldText(field) === before)
+    if (isShown(document) && fieldText(field) === before)
       throw new Error('Cannot insert text: the page refused the paste and the keys');
   }
 
   // Key by key on a US keyboard, at a person's rate. A character it has no key
   // for arrives as an input method commits it.
   async _typeText(text, field) {
+    const document = field.ownerDocument;
     for (const character of text) {
+      if (!isShown(document))
+        return;
       // Keys sent on would land in whatever took the focus.
       if (focusedField(this._frameTree.mainFrame().domWindow()) !== field)
         throw new Error('Cannot insert text: the field lost focus while it was being typed into');
@@ -978,6 +1012,9 @@ export class PageAgent {
   }
 }
 
+// The longest an input waits for a page's gate; the event is sent after it.
+const kGateDeadlineMs = 5000;
+
 function pause(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
@@ -1028,6 +1065,20 @@ function frameBox(element, document) {
       return {x: u / w * own.width, y: v / w * own.height};
     },
   };
+}
+
+// The document that hears the keys: the page's, or a frame's.
+function focusedDocument(win) {
+  const focused = {};
+  Services.focus.getFocusedElementForWindow(win, true, focused);
+  return (focused.value ?? win).document;
+}
+
+// Whether the document is still the one its window shows. A page in the bfcache
+// keeps its window.
+function isShown(document) {
+  const win = Cu.isDeadWrapper(document) ? null : document.defaultView;
+  return win?.document === document && !win.browsingContext?.isInBFCache;
 }
 
 // What has focus in this page, frames included. Services.focus.focusedElement

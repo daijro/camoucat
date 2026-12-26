@@ -194,6 +194,8 @@ export class EventWatcher {
 
     this._events = [];
     this._pendingPromises = [];
+    this.abandoned = false;
+    this._abandonment = Promise.withResolvers();
     this._eventListeners = eventNames.map(eventName =>
       helper.on(receiver, eventName, this._onEvent.bind(this, eventName)),
     );
@@ -218,8 +220,8 @@ export class EventWatcher {
   }
 
   /**
-   * Like ensureEvent, but gives up after timeoutMs and resolves null instead of
-   * waiting forever.
+   * Like ensureEvent, but gives up after timeoutMs, or once the watcher is
+   * abandoned, and resolves null instead of waiting forever.
    *
    * Callers awaiting an ack for synthesized input must use this. Input dispatch
    * is serialized on activateAndRun()'s process-global promise chain, so an ack
@@ -239,7 +241,7 @@ export class EventWatcher {
       timer = setTimeout(() => resolve(kEventTimedOut), timeoutMs);
     });
     try {
-      const result = await Promise.race([pending, timedOut]);
+      const result = await Promise.race([pending, timedOut, this._abandonment.promise]);
       return result === kEventTimedOut ? null : result;
     } finally {
       clearTimeout(timer);
@@ -266,6 +268,12 @@ export class EventWatcher {
 
   hasEvent(aEventName, predicate) {
     return !!this.getEvent(aEventName, predicate);
+  }
+
+  /** The document that was to send the events is gone: end the bounded waits. */
+  abandon() {
+    this.abandoned = true;
+    this._abandonment.resolve(kEventTimedOut);
   }
 
   dispose() {

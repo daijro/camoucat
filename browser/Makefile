@@ -3,6 +3,8 @@ export
 
 cf_source_dir := camoucat-$(version)-$(release)
 ff_source_tarball := firefox-$(version).source.tar.xz
+# lto=off: a local build without LTO's 12 GB link. It cannot be packaged.
+no_lto := $(if $(filter off,$(lto)),--no-lto)
 
 .PHONY: help fetch setup-minimal setup ff-dbg revert fetch-fonts fonts-extract fonts-check \
         fonts-clean dir set-target mozbootstrap setup-macos-sdk bootstrap diff first-checkpoint \
@@ -17,13 +19,13 @@ help:
 	@echo "  setup               - Setup Camoucat & local git repo for development"
 	@echo "  bootstrap           - Install host dependencies and set up mach"
 	@echo "  mozbootstrap        - Sets up mach"
-	@echo "  dir                 - Prepare Camoucat source directory with BUILD_TARGET"
+	@echo "  dir                 - Prepare Camoucat source directory with BUILD_TARGET (lto=off: no LTO, local use only)"
 	@echo "  revert              - Kill all working changes"
 	@echo "  clean               - Remove build artifacts"
 	@echo "  distclean           - Remove everything including downloads"
 	@echo "  build               - Build Camoucat"
 	@echo "  preflight           - Check that BUILD_TARGET builds, without building it"
-	@echo "  set-target          - Change the build target with BUILD_TARGET"
+	@echo "  set-target          - Change the build target with BUILD_TARGET (also takes lto=off)"
 	@echo "  setup-macos-sdk     - Download the macOS SDK for cross-compilation"
 	@echo "  fetch-fonts         - Download and verify the font bundle"
 	@echo "  fonts-extract       - Unpack the font bundle to bundle/fonts/"
@@ -109,11 +111,11 @@ dir:
 	@if [ ! -d $(cf_source_dir) ]; then \
 		make setup; \
 	fi
-	python3 scripts/patch.py $(version) $(release)
+	python3 scripts/patch.py $(version) $(release) $(no_lto)
 	touch $(cf_source_dir)/_READY
 
 set-target:
-	python3 scripts/patch.py $(version) $(release) --mozconfig-only
+	python3 scripts/patch.py $(version) $(release) --mozconfig-only $(no_lto)
 
 mozbootstrap:
 	cd $(cf_source_dir) && MOZBUILD_STATE_PATH=$$HOME/.mozbuild ./mach --no-interactive bootstrap --application-choice=browser

@@ -77,7 +77,7 @@ WEBGL = [
     "G.getParameter(G.MAX_TEXTURE_SIZE)", "G.getParameter(G.MAX_VERTEX_ATTRIBS)",
     "G.getParameter(G.VENDOR)", "G.getParameter(G.VERSION)", "G.getParameter(G.SHADING_LANGUAGE_VERSION)",
     "G.getParameter(G.RENDERER)", "G.getParameter(37446)",
-    "G.getExtension('OES_texture_float')",
+    "G.getExtension('OES_texture_float')", "G.getShaderPrecisionFormat(G.VERTEX_SHADER, G.HIGH_FLOAT)",
 ]
 # getSupportedExtensions() is not timed: each call allocates ~30 fresh strings,
 # and on CI runners that cost halves or doubles between sessions and between a

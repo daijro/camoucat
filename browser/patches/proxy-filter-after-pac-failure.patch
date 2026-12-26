@@ -1,0 +1,17 @@
+diff --git a/netwerk/base/nsProtocolProxyService.cpp b/netwerk/base/nsProtocolProxyService.cpp
+index dcf0dca2de..0be422d98f 100644
+--- a/netwerk/base/nsProtocolProxyService.cpp
++++ b/netwerk/base/nsProtocolProxyService.cpp
+@@ -344,6 +344,12 @@ class nsAsyncResolveRequest final : public nsIRunnable,
+       mStatus = status;
+       mPACString = pacString;
+       mPACURL = newPACURL;
++      // Camoucat: a script that throws or answers nothing is one that is not
++      // available. Firefox went direct without asking the proxy filters, and
++      // Juggler's sets the proxy.
++      if (NS_FAILED(status) || (pacString.IsEmpty() && newPACURL.IsEmpty())) {
++        mStatus = NS_ERROR_NOT_AVAILABLE;
++      }
+     }
+ 
+     // In the cancelation case, we may still have another PLEvent in
