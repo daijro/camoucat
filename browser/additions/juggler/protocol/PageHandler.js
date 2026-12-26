@@ -11,6 +11,7 @@ const {PageTarget} = ChromeUtils.importESModule('resource://gre/modules/juggler/
 const {setTimeout} = ChromeUtils.importESModule('resource://gre/modules/Timer.sys.mjs');
 const {MouseDispatch, kAckDeadlineMs} = ChromeUtils.importESModule('resource://gre/modules/juggler/input/MouseDispatch.js');
 const kMoveIntervalMs = 8; // a 125 Hz mouse
+const kFrameShownMs = 1000; // the wait for a new frame to be composited
 
 // Camoucat: one Page.dispatchWheelEvent is one wheel event (see
 // Page.dispatchWheelEvent below and docs/input-dispatch.md). Pacing a scroll
@@ -181,6 +182,7 @@ export class PageHandler {
       // An iframe's process starts on a blank document nobody navigated to.
       committed: !frameHost,
       listeners: [],
+      since: 0, // when its present document reported
     };
     const emitProtocolEvent = eventName => {
       return (...args) => this._session.emitEvent(eventName, ...args);
@@ -244,8 +246,21 @@ export class PageHandler {
     return host;
   }
 
+  // The page has another document: the last one acks no input any more, and
+  // waiting for it held the call for kAckDeadlineMs.
+  _abandonInputWaits() {
+    for (const watcher of this._pendingEventWatchers)
+      watcher.abandon();
+  }
+
   // What a process left behind when it went, or is about to report anew.
   _clearHost(host) {
+    host.since = Date.now();
+    if (host === this._pageHost)
+      this._abandonInputWaits();
+    // A page back from the bfcache keeps its WindowGlobal, but Firefox closes
+    // its input gate again.
+    this._userInputGateOpen = new WeakSet();
     for (const [workerId, worker] of [...this._workers]) {
       if (worker.host === host)
         this._onWorkerDestroyed({workerId});
@@ -482,6 +497,8 @@ export class PageHandler {
       host.committed = true;
       params.name = this._frames.get(params.frameId)?.name ?? '';
     }
+    if (host === this._pageHost && !this._frames.get(params.frameId)?.parentFrameId)
+      this._abandonInputWaits();
     this._forgetFramesIn(params.frameId);
     const { restoredFrom, ...committed } = params;
     if (restoredFrom)
@@ -926,6 +943,26 @@ export class PageHandler {
     return await host.page.send('dispatchTapEvent', {...options, x, y});
   }
 
+  // Waits until the page, and a frame of another process at the point, are what
+  // the compositor gives the mouse to there (MouseDispatch.hasPointer).
+  async _pageHasPointer(win, {x, y}, type) {
+    const browser = this._pageTarget._linkedBrowser;
+    const dispatch = MouseDispatch.forBrowser(win, browser, {});
+    if (!await dispatch.hasPointer(x, y, () => browser.browsingContext?.currentWindowGlobal)) {
+      dump(`[juggler] WARN ${type} at (${x}, ${y}) dropped: the page is still not on screen after ${kAckDeadlineMs}ms\n`);
+      return false;
+    }
+    // A frame is composited on its own, later than the page around it.
+    if ([...this._hosts.values()].some(host => Date.now() - host.since < kAckDeadlineMs)) {
+      const found = this._hostAtPoint(x, y).catch(() => null);
+      const late = new Promise(resolve => setTimeout(resolve, kFrameShownMs));
+      const host = (await Promise.race([found, late]))?.host;
+      if (host?.frameHost)
+        await dispatch.hasPointer(x, y, () => host.frameHost.windowGlobal(), kFrameShownMs);
+    }
+    return true;
+  }
+
   // Camoucat: a move is queued in the renderer and reaches the page at the
   // next refresh tick, coalesced with the moves queued since the last one, as
   // a real mouse's are (input-coalescing-parity.patch). Moves are spaced like
@@ -1011,6 +1048,8 @@ export class PageHandler {
       // 2. Make sure compositor is flushed after scrolling.
       if (win.windowUtils.flushApzRepaints())
         await helper.awaitTopicWithin('apz-repaints-flushed', kAckDeadlineMs);
+      if (!await this._pageHasPointer(win, at, types[0]))
+        return;
       // 3. Get element's bounding box in the browser after the scroll is completed.
       //    MouseDispatch owns every conversion from these relative coordinates to
       //    absolute ones, and every wait for a renderer ack.
@@ -1092,7 +1131,7 @@ export class PageHandler {
           // motion and has no `drag` (measured on X11 against stock 158.0.1).
           await this._dispatchDragEvent({type: 'drag', x, y, modifiers});
           if (await this._dispatchDragEvent({type: 'dragover', x, y, modifiers}))
-            await watcher.ensureEvents(['dragover']);
+            await watcher.ensureEventWithin('dragover', kAckDeadlineMs);
           watcher.dispose();
           return;
         }
@@ -1148,7 +1187,7 @@ export class PageHandler {
           // - 'dragend' event might not be dispatched at all, if the source element was removed
           //   during drag. However, it'll be dispatched synchronously in the renderer.
           if (over)
-            await watcher.ensureEvents(['dragover']);
+            await watcher.ensureEventWithin('dragover', kAckDeadlineMs);
           watcher.dispose();
           this._isDragging = false;
         } else {
@@ -1365,6 +1404,8 @@ export class PageHandler {
       const win = this._pageTarget._window;
       if (win.windowUtils.flushApzRepaints())
         await helper.awaitTopicWithin('apz-repaints-flushed', kAckDeadlineMs);
+      if (!await this._pageHasPointer(win, {x, y}, 'wheel'))
+        return;
       // 3. Measure at dispatch, after the await, like Page.dispatchMouseEvent:
       //    a wheel at relative y == 0 would otherwise land on the
       //    chrome/content boundary and scroll the tab strip.

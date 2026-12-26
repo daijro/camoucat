@@ -156,6 +156,7 @@ GROUPS: Dict[str, Tuple[str, ...]] = {
         "https-first-proxy-dns",
         "juggler-initial-blank-context",
         "juggler-input-gate",
+        "juggler-input-new-page",
         "nimbus-without-normandy",
         "no-background-traffic",
         "playwright-window-size",

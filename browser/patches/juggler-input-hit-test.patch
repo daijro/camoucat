@@ -1,8 +1,8 @@
 diff --git a/dom/base/nsContentUtils.cpp b/dom/base/nsContentUtils.cpp
-index e60daffce6..922038e843 100644
+index 3d3c8a792d..5ac596991d 100644
 --- a/dom/base/nsContentUtils.cpp
 +++ b/dom/base/nsContentUtils.cpp
-@@ -245,6 +245,7 @@
+@@ -246,6 +246,7 @@
  #include "mozilla/intl/LocaleService.h"
  #include "mozilla/ipc/ProtocolUtils.h"
  #include "mozilla/net/ChannelClassifierUtils.h"
@@ -10,7 +10,7 @@ index e60daffce6..922038e843 100644
  #include "mozilla/widget/IMEData.h"
  #include "nsAboutProtocolUtils.h"
  #include "nsArrayUtils.h"
-@@ -10595,6 +10596,19 @@ Result<bool, nsresult> nsContentUtils::SynthesizeMouseEvent(
+@@ -10590,6 +10591,19 @@ Result<bool, nsresult> nsContentUtils::SynthesizeMouseEvent(
      mouseOrPointerEvent.mFlags.mIsAsyncSynthesizedForTests =
          aOptions.mIsDOMEventSynthesized;
      status = aWidget->DispatchInputEvent(&mouseOrPointerEvent).mContentStatus;
@@ -31,10 +31,28 @@ index e60daffce6..922038e843 100644
      status = aWidget->DispatchEvent(&mouseOrPointerEvent);
    }
 diff --git a/dom/base/nsDOMWindowUtils.cpp b/dom/base/nsDOMWindowUtils.cpp
-index beadcea3bb..c2482c20f6 100644
+index 4fa15b4d10..8aac03dfc0 100644
 --- a/dom/base/nsDOMWindowUtils.cpp
 +++ b/dom/base/nsDOMWindowUtils.cpp
-@@ -764,6 +764,11 @@ nsDOMWindowUtils::JugglerSendMouseEvent(
+@@ -30,6 +30,7 @@
+ #include "mozilla/TextEvents.h"
+ #include "mozilla/TouchEvents.h"
+ #include "mozilla/css/Loader.h"
++#include "mozilla/dom/BrowserParent.h"
+ #include "mozilla/dom/Animation.h"
+ #include "mozilla/dom/BindingDeclarations.h"
+ #include "mozilla/dom/BlobBinding.h"
+@@ -46,7 +47,9 @@
+ #include "mozilla/dom/MouseEventBinding.h"
+ #include "mozilla/dom/Touch.h"
+ #include "mozilla/dom/UserActivation.h"
++#include "mozilla/dom/WindowGlobalParent.h"
+ #include "mozilla/layers/APZCCallbackHelper.h"
++#include "mozilla/layers/APZThreadUtils.h"
+ #include "mozilla/layers/CompositorBridgeChild.h"
+ #include "mozilla/layers/PCompositorBridgeTypes.h"
+ #include "mozilla/layers/TouchActionHelper.h"
+@@ -755,9 +758,56 @@ nsDOMWindowUtils::JugglerSendMouseEvent(
    auto result = nsContentUtils::SynthesizeMouseEvent(
        presShell, widget, aType, refPoint, mouseEventData, options,
        Optional<OwningNonNull<VoidFunction>>{});
@@ -46,3 +64,81 @@ index beadcea3bb..c2482c20f6 100644
    return result.isOk() ? NS_OK : result.unwrapErr();
  }
  
++NS_IMETHODIMP
++nsDOMWindowUtils::JugglerMouseReaches(float aX, float aY,
++                                      WindowGlobalParent* aPage,
++                                      bool* aReaches) {
++  *aReaches = true;
++  RefPtr<PresShell> presShell = GetPresShell();
++  if (!presShell) {
++    return NS_ERROR_FAILURE;
++  }
++  nsPoint offset;
++  RefPtr<nsIWidget> widget = GetWidget(&offset);
++  if (!widget) {
++    return NS_ERROR_FAILURE;
++  }
++  if (!XRE_IsParentProcess() || !layers::APZThreadUtils::IsControllerThread()) {
++    return NS_OK;
++  }
++
++  // Only the compositor sees a hit test.
++  WidgetMouseEvent hitTest(true, eMouseHitTest, widget, WidgetMouseEvent::eReal);
++  hitTest.mRefPoint = nsContentUtils::ToWidgetPoint(
++      CSSPoint(aX, aY), offset, presShell->GetPresContext());
++  widget->DispatchEventToAPZOnly(&hitTest);
++
++  // An id with no page behind it goes to the tab's present page
++  // (EventStateManager::DispatchCrossProcessEvent).
++  RefPtr<BrowserParent> hit =
++      BrowserParent::GetBrowserParentFromLayersId(hitTest.mLayersId);
++  BrowserParent* page = aPage ? aPage->GetBrowserParent() : nullptr;
++  *aReaches = !hit || !page ||
++              nsContentUtils::GetCommonBrowserParentAncestor(hit, page) == page;
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsDOMWindowUtils::GetJugglerAcceptsInput(bool* aAccepts) {
++  nsPresContext* presContext = GetPresContext();
++  nsPresContext* root = presContext ? presContext->GetRootPresContext() : nullptr;
++  *aAccepts = root && root->UserInputEventsAllowed();
++  return NS_OK;
++}
++
+ NS_IMETHODIMP
+ nsDOMWindowUtils::IsCORSSafelistedRequestHeader(const nsACString& aName,
+                                                 const nsACString& aValue,
+diff --git a/dom/interfaces/base/nsIDOMWindowUtils.idl b/dom/interfaces/base/nsIDOMWindowUtils.idl
+index fc579a0b7d..e06e96e99e 100644
+--- a/dom/interfaces/base/nsIDOMWindowUtils.idl
++++ b/dom/interfaces/base/nsIDOMWindowUtils.idl
+@@ -49,6 +49,7 @@ webidl Event;
+ webidl Node;
+ webidl NodeList;
+ webidl Storage;
++webidl WindowGlobalParent;
+ 
+ [scriptable, function, uuid(56609ca4-8e06-4c4c-9918-2d95f8fa58d3)]
+ interface nsISynthesizedEventCallback : nsISupports {
+@@ -345,6 +346,20 @@ interface nsIDOMWindowUtils : nsISupports {
+                          in unsigned long aIdentifier,
+                          in boolean aDisablePointerEvent);
+ 
++  /**
++   * Camoucat: whether a mouse event at this point goes to aPage's process or
++   * to a frame in it. Until a page that replaced another one across processes
++   * has been composited, the compositor gives the mouse to the page before it.
++   */
++  boolean jugglerMouseReaches(in float aX, in float aY,
++                              in WindowGlobalParent aPage);
++
++  /**
++   * Camoucat: whether the page takes user input yet
++   * (nsPresContext::UserInputEventsAllowed), which Firefox drops until then.
++   */
++  readonly attribute boolean jugglerAcceptsInput;
++
+   /** Synthesize a wheel event for a window. The event types supported is only
+    *  wheel.
+    *

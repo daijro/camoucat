@@ -579,7 +579,7 @@ export class PageAgent {
   // Camoucat: resolves once this process's top document accepts user input
   // (PageHandler._awaitUserInputGate): minTimeElapsedInMS after readyState
   // became "loading" (performance.timing.domLoading, the same moment as
-  // Document::mLoadingOrRestoredFromBFCacheTimeStamp), then a refresh tick.
+  // Document::mLoadingOrRestoredFromBFCacheTimeStamp), then minNumTicks.
   // The initial about:blank is exempt, as in nsPresContext.
   async _awaitUserInputGate() {
     const win = this._frameTree.mainFrame().domWindow();
@@ -591,15 +591,12 @@ export class PageAgent {
     const gateMs = Services.prefs.getIntPref('dom.input_events.security.minTimeElapsedInMS', 100);
     // +2: performance.now() is clamped to the timer precision.
     const waitMs = gateMs + 2 - (win.performance.now() - (timing.domLoading - timing.navigationStart));
-    if (waitMs <= 0)
-      return;
-    await new Promise(resolve => setTimeout(resolve, waitMs));
-    // minNumTicks: a tick after the time has passed; a hidden page's refresh
-    // driver is throttled, and the gate is open for it anyway.
-    await new Promise(resolve => {
-      win.requestAnimationFrame(() => resolve());
-      setTimeout(resolve, 100);
-    });
+    if (waitMs > 0)
+      await pause(waitMs);
+    // The gate counts refresh ticks as well, and a page that was busy while it
+    // loaded, or that comes back from the bfcache, still owes them.
+    for (const end = Date.now() + kGateDeadlineMs; !win.closed && !win.windowUtils.jugglerAcceptsInput && Date.now() < end;)
+      await pause(4);
   }
 
   async _dispatchKeyEvent({type, keyCode, code, key, repeat, location, text}) {
@@ -1014,6 +1011,9 @@ export class PageAgent {
     };
   }
 }
+
+// The longest an input waits for a page's gate; the event is sent after it.
+const kGateDeadlineMs = 5000;
 
 function pause(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));

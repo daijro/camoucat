@@ -121,7 +121,26 @@ input gate opens: `dom.input_events.security.minTimeElapsedInMS` (100 ms) after
 synthesized for tests, which the gate exempts, so they reached a page earlier
 than any person's could; its wheel is not exempt, so a wheel straight after
 `goto` lost notches. Every input command now waits for the gate once per
-document (`PageHandler._awaitUserInputGate`). Guard: `juggler-input-gate.py`.
+document (`PageHandler._awaitUserInputGate`), and again after the page comes
+back from the back/forward cache, which closes the gate. It asks Firefox
+(`nsIDOMWindowUtils.jugglerAcceptsInput`) rather than counting ticks itself: a
+page that was busy while it loaded owes them after the time has passed. Guard:
+`juggler-input-gate.py`.
+
+## The page on screen
+
+A mouse event goes to the page the compositor shows at its point. When a page
+replaces another across processes, or comes back from the back/forward cache,
+the compositor shows the old one until the new one is composited. A click right
+after `goto` or `go_back` then went to the hidden page: it was lost, and
+waited out two ack deadlines (10 s) when that page's process no longer
+answered. So a mouse or wheel command first waits until the hit test names the
+browser's present page (`MouseDispatch.hasPointer`,
+`nsIDOMWindowUtils.jugglerMouseReaches`), and is dropped with a warning if that
+takes longer than `kAckDeadlineMs`. A new frame of another process gets the
+same wait, up to a second. The reverse holds too: once the page has another
+document, the waits for acks from the last one end (`EventWatcher.abandon`)
+instead of running out the deadline. Guard: `juggler-input-new-page.py`.
 
 ## Move coalescing
 
