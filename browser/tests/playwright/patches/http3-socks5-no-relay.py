@@ -64,13 +64,13 @@ REFUSED_SECONDS, SILENT_SECONDS = 0.5, 2.0
 # before that until after it, with timers due all through the pause.
 PAUSE = (0.84, 0.97)
 LOST_ROUNDS, LOST_HOSTS, LOST_REQUESTS = 3, 5, 20
+# How many requests go at once.
+PACED = "network.http.pacing.requests.burst"
 # How long one request may take before the page gives it up.
 GIVE_UP_SECONDS = 10
 # Firefox closes a QUIC connection that hears nothing for this long
 # (network.http.http3.idle_timeout), and its association with it.
 QUIC_IDLE_SECONDS = 30
-# A connection that was closed has only QUIC's closing period left to wait.
-CLOSED_SECONDS = 5
 
 FETCH = """([urls, limit]) => Promise.all(urls.map(async url => {
   const started = performance.now(), abort = new AbortController();
@@ -273,7 +273,7 @@ async def main() -> int:
         h3, tcp, resolver, proxy = await origin(), await origin(PlainOrigin), record.Resolver(cert, key), FaultyProxy()
         resolver.http2 = True
         serial = iter(range(100000))
-        hosts = [f"m{next(serial)}.{ZONE}" for _ in range(BURST * 8 + LOST_ROUNDS * LOST_HOSTS)]
+        hosts = [f"m{next(serial)}.{ZONE}" for _ in range(BURST * 9 + LOST_ROUNDS * LOST_HOSTS)]
         plain = [f"t{i}.{ZONE}" for i in range(BURST)]
         fresh = iter(hosts)
         prefs = {"network.http.http3.disable_when_third_party_roots_found": False}
@@ -329,6 +329,22 @@ async def main() -> int:
             return *slowest, errors
 
         try:
+            if given == "addresses":
+                # Firefox lets a few requests of a burst go at once and paces the
+                # rest. One sent to QUIC while it waited its turn lost it, and
+                # started over TCP when the refused connections were gone. The
+                # first burst shows it, as Firefox paces no other after that.
+                page = await (await browser.new_context()).new_page()
+                await page.goto(urls(plain[:1], tcp)[0])
+                await asyncio.to_thread(chrome, f"Services.prefs.setIntPref('{PACED}', 1); return 1;")
+                proxy.now = "refuse"
+                took = await page.evaluate(FETCH, [urls([next(fresh) for _ in range(BURST)], h3), GIVE_UP_SECONDS])
+                await asyncio.to_thread(chrome, f"Services.prefs.clearUserPref('{PACED}'); return 1;")
+                await page.context.close()
+                proxy.now = None
+                check(f"refuse, paced: requests take at most {REFUSED_SECONDS} s",
+                      all(not isinstance(t, str) and t <= REFUSED_SECONDS for t in took),
+                      f"{max((t for t in took if not isinstance(t, str)), default=GIVE_UP_SECONDS):.2f} s")
             await burst()  # the connections a browser makes once
             for fault, limit in (("refuse", REFUSED_SECONDS), ("silent", SILENT_SECONDS),
                                  ("unroutable", REFUSED_SECONDS)):
@@ -361,30 +377,33 @@ async def main() -> int:
             check("slow: every association is let go", len(waiting) >= 2 * BURST and not waiting & proxy.open,
                   f"{len(waiting)} associations, {len(waiting & proxy.open)} open {time.monotonic() - asked_at:.0f} s later")
 
-            # Relays granted after their connections are closed. TCP has the
-            # requests, so the connections carry none, and Firefox closes those
-            # when it stops using the connections it has, as a reload past the
-            # cache makes it do.
-            page = await (await browser.new_context(**options)).new_page()
-            await page.goto(urls(plain[:1], tcp)[0])
-            proxy.now, before = "held", set(proxy.open)
-            await page.evaluate(FETCH, [urls([next(fresh) for _ in range(BURST)], h3), 3 * GIVE_UP_SECONDS])
-            closed = proxy.open - before
-            await asyncio.to_thread(chrome, "Services.obs.notifyObservers(null, 'net:prune-all-connections'); return 1;")
-            await asyncio.sleep(0.2)
-            granted, waiting = time.monotonic(), closed & proxy.open
-            proxy.now = "refuse"
-            proxy.release.set()
-            while waiting & proxy.open and time.monotonic() < granted + QUIC_IDLE_SECONDS + 10:
-                await asyncio.sleep(0.05)
-            took = time.monotonic() - granted
-            check("held until the connections are closed: every association is let go",
-                  len(waiting) >= BURST and took <= CLOSED_SECONDS,
-                  f"{len(waiting)} associations, {len(waiting & proxy.open)} open {took:.1f} s after the grant")
-            await page.context.close()
-
             if given == "addresses":
-                return  # the connections are the same ones, and are let go the same way
+                # Relays granted after their connections are closed. Firefox closes
+                # one that carries no request when it stops using the connections
+                # it has, as a reload past the cache makes it do. The page gives its
+                # requests up first, before TCP is due to start. Behind a proxy
+                # given names a placeholder keeps the connection until its
+                # handshake is over. A connection that was still kept is let go
+                # when it has been idle for long enough; one that was closed,
+                # and granted its relay after that, held it for ever.
+                page = await (await browser.new_context(**options)).new_page()
+                await page.goto(urls(plain[:1], tcp)[0])
+                proxy.now, before = "held", set(proxy.open)
+                await page.evaluate(FETCH, [urls([next(fresh) for _ in range(BURST)], h3), 1])
+                closed = proxy.open - before
+                await asyncio.to_thread(chrome, "Services.obs.notifyObservers(null, 'net:prune-all-connections'); return 1;")
+                await asyncio.sleep(0.2)
+                granted, waiting = time.monotonic(), closed & proxy.open
+                proxy.now = "refuse"
+                proxy.release.set()
+                while waiting & proxy.open and time.monotonic() < granted + QUIC_IDLE_SECONDS + 10:
+                    await asyncio.sleep(0.05)
+                took = time.monotonic() - granted
+                check("held until the connections are closed: every association is let go",
+                      len(waiting) >= BURST and not waiting & proxy.open,
+                      f"{len(waiting)} associations, {len(waiting & proxy.open)} open {took:.1f} s after the grant")
+                await page.context.close()
+                return  # a lost relay is met by the same code, and tried with names
             page = await (await browser.new_context(**options)).new_page()
             await page.goto(urls(plain[:1], tcp)[0])
             lost, alive, detail = 0, True, ""
