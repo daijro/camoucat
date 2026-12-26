@@ -26,8 +26,9 @@ What PASS means, for SOCKS5 and HTTP proxies:
     * leftovers of page.close(), of a crashed page and of browser.close() too;
     * a context whose proxy was changed leaves through the last one;
     * a container no context owns does not go out direct;
+    * an address on a proxy's bypass list is still reached direct;
     * a context without a proxy still connects by itself, open and closed, also
-      beside a closed one that had a proxy.
+      beside a closed one that had a proxy, or in its container.
 
     python browser/tests/playwright/patches/context-proxy-after-close.py
 """
@@ -210,6 +211,12 @@ const channel = Services.io.newChannelFromURI(Services.io.newURI(%r), null, prin
 Cc['@mozilla.org/security/certoverride;1'].getService(Ci.nsICertOverrideService)
     .setDisableAllSecurityChecksAndLetAttackersInterceptMyDataForUserContext(987654, true);
 channel.asyncOpen({onStartRequest() {}, onDataAvailable() {}, onStopRequest() {}});
+return true;"""
+
+# The next context gets the container of the last one closed.
+REUSE = """
+const {ContextualIdentityService} = ChromeUtils.importESModule('moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs');
+ContextualIdentityService._lastUserContextId--;
 return true;"""
 
 
@@ -410,6 +417,15 @@ async def main() -> int:
                 check(f"{scheme}, a container no context had: not direct", routes(wire.of(key)) == {via},
                       routes(wire.of(key)))
 
+                bypassed = {"proxy": {**contexts["proxy"], "bypass": ADDRESS}}
+                requests, _ = await session.left_behind(f"{scheme}-bypass", "redirect", bypassed)
+                ways = {(request["via"], request["host"].endswith(ZONE)) for request in requests}
+                check(f"{scheme}, an address on the proxy's bypass list: direct, and the name not",
+                      ways == {("direct", False), (via[0], True)} and not session.resolved(f"{scheme}-bypass"), ways)
+
+                await session.js(REUSE)
+                await leftovers(session, f"{scheme}, a container a proxied context had", f"{scheme}-reused", "redirect", {},
+                                ("direct", None))
                 await leftovers(session, f"{scheme}, a context without a proxy beside it", f"{scheme}-beside", "redirect", {},
                                 ("direct", None))
 
