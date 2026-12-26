@@ -24,6 +24,8 @@ What PASS means:
     * the proxy works again: new hosts are reached over HTTP/3;
     * relays that are granted after the page is gone, or after its requests went
       over TCP: every association is let go again;
+    * relays that are granted once Firefox has closed the connections they are
+      for: their associations are let go at once, and not kept for ever;
     * a relay that is granted and lost, with the timer of another request to
       the host due as the lost connection is let go: the browser lives.
 
@@ -67,6 +69,8 @@ GIVE_UP_SECONDS = 10
 # Firefox closes a QUIC connection that hears nothing for this long
 # (network.http.http3.idle_timeout), and its association with it.
 QUIC_IDLE_SECONDS = 30
+# A connection that was closed has only QUIC's closing period left to wait.
+CLOSED_SECONDS = 5
 
 FETCH = """([urls, limit]) => Promise.all(urls.map(async url => {
   const started = performance.now(), abort = new AbortController();
@@ -119,7 +123,8 @@ class FaultyProxy(relayed.Socks5Proxy):
     """The Alt-Svc guard's proxy with a fault, `now`, that can change:
     "refuse"; "silent", which never answers a UDP ASSOCIATE; "unroutable",
     which grants a relay at an IPv6 address no one has; "slow", which grants it
-    after two and a half seconds; and "lost", which grants it, relays nothing
+    after two and a half seconds; "held", which grants one that relays nothing
+    once `release` is set; and "lost", which grants it, relays nothing
     and hangs up when lose() is called."""
 
     def __init__(self) -> None:
@@ -127,6 +132,7 @@ class FaultyProxy(relayed.Socks5Proxy):
         self.now = None
         self.open = set()  # the control connection of every association
         self.asked = 0
+        self.release = asyncio.Event()
         self.held = []  # the control connections of the relays to lose
 
     async def handle(self, reader, writer) -> None:
@@ -160,8 +166,11 @@ class FaultyProxy(relayed.Socks5Proxy):
             return
         if fault == "slow":
             await asyncio.sleep(2.5)
+        if fault == "held":
+            await self.release.wait()
         if fault == "lost":
             self.held.append(writer)
+        if fault in ("held", "lost"):
             writer.write(b"\x05\x00\x00\x01" + socket.inet_aton("127.0.0.1") + struct.pack("!H", 9))
             await reader.read()
             return
@@ -264,7 +273,7 @@ async def main() -> int:
         h3, tcp, resolver, proxy = await origin(), await origin(PlainOrigin), record.Resolver(cert, key), FaultyProxy()
         resolver.http2 = True
         serial = iter(range(100000))
-        hosts = [f"m{next(serial)}.{ZONE}" for _ in range(BURST * 7 + LOST_ROUNDS * LOST_HOSTS)]
+        hosts = [f"m{next(serial)}.{ZONE}" for _ in range(BURST * 8 + LOST_ROUNDS * LOST_HOSTS)]
         plain = [f"t{i}.{ZONE}" for i in range(BURST)]
         fresh = iter(hosts)
         prefs = {"network.http.http3.disable_when_third_party_roots_found": False}
@@ -285,17 +294,16 @@ async def main() -> int:
             proxy=server if given == "addresses" else None, firefox_user_prefs={**prefs, "marionette.port": port},
         ).__aenter__()
 
-        def trust_authority() -> int:
-            """Also gives the main process's id."""
+        def chrome(*scripts) -> object:
+            """What the last of the scripts returns."""
             marionette = Marionette(port)
             try:
-                marionette.js(trust)
-                return marionette.js("return Services.appinfo.processID;")
+                return [marionette.js(script) for script in scripts][-1]
             finally:
                 marionette.close()
 
         window = await browser.new_page()
-        main_process = await asyncio.to_thread(trust_authority)
+        main_process = await asyncio.to_thread(chrome, trust, "return Services.appinfo.processID;")
         await window.close()
         options = {} if given == "addresses" else {"proxy": server}
 
@@ -352,6 +360,28 @@ async def main() -> int:
                 await asyncio.sleep(0.1)
             check("slow: every association is let go", len(waiting) >= 2 * BURST and not waiting & proxy.open,
                   f"{len(waiting)} associations, {len(waiting & proxy.open)} open {time.monotonic() - asked_at:.0f} s later")
+
+            # Relays granted after their connections are closed. TCP has the
+            # requests, so the connections carry none, and Firefox closes those
+            # when it stops using the connections it has, as a reload past the
+            # cache makes it do.
+            page = await (await browser.new_context(**options)).new_page()
+            await page.goto(urls(plain[:1], tcp)[0])
+            proxy.now, before = "held", set(proxy.open)
+            await page.evaluate(FETCH, [urls([next(fresh) for _ in range(BURST)], h3), 3 * GIVE_UP_SECONDS])
+            closed = proxy.open - before
+            await asyncio.to_thread(chrome, "Services.obs.notifyObservers(null, 'net:prune-all-connections'); return 1;")
+            await asyncio.sleep(0.2)
+            granted, waiting = time.monotonic(), closed & proxy.open
+            proxy.now = "refuse"
+            proxy.release.set()
+            while waiting & proxy.open and time.monotonic() < granted + QUIC_IDLE_SECONDS + 10:
+                await asyncio.sleep(0.05)
+            took = time.monotonic() - granted
+            check("held until the connections are closed: every association is let go",
+                  len(waiting) >= BURST and took <= CLOSED_SECONDS,
+                  f"{len(waiting)} associations, {len(waiting & proxy.open)} open {took:.1f} s after the grant")
+            await page.context.close()
 
             if given == "addresses":
                 return  # the connections are the same ones, and are let go the same way

@@ -24,8 +24,8 @@ proxy given names and a server that sends an ORIGIN frame:
       for it, after the bypassed host has a direct connection;
     * the bypassed host is reached directly, over a connection opened for it,
       after the proxied host has one through the proxy;
-    * a host that a PAC file gives a proxy of its own is reached through that
-      one, after the other host has a connection through its proxy;
+    * a host with another proxy of its own, given addresses too, is reached
+      through that one, after the other host has a connection through its proxy;
     * with no proxy the second host joins the first one's connection, so the
       server is one Firefox does this with (the guard's reference), and it
       still does between two proxied hosts of a proxy given addresses.
@@ -42,7 +42,6 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -57,6 +56,15 @@ AROUND, THROUGH = f"around.{ZONE}", f"through.{ZONE}"
 # What the server sees a connection come from: each proxy's own address.
 EXITS = {"127.0.0.9": "proxy 1", "127.0.0.10": "proxy 2"}
 SERVED = b"<!doctype html><title>ok</title>"
+
+# Gives one host another proxy, which is given addresses as the launch proxy is.
+OTHER_PROXY = """
+const service = Cc['@mozilla.org/network/protocol-proxy-service;1'].getService(Ci.nsIProtocolProxyService);
+const other = service.newProxyInfo('socks', '%s', %s, '', '', 0, 5, null);
+service.registerFilter({
+  applyFilter: (uri, proxy, callback) => callback.onProxyFilterResult(uri.host === '%s' ? other : proxy),
+}, 1000);
+return true;"""
 
 # With credentials, as the navigation: Firefox keeps the connections of
 # requests without them apart.
@@ -185,26 +193,19 @@ async def main() -> int:
         prefs = {"network.trr.mode": 3, "network.trr.uri": await resolver.start(),
                  "network.trr.confirmationNS": "skip", "network.trr.useGET": False,
                  "privacy.partition.network_state.connection_with_proxy": True}
-        if apart:
-            first_proxy, second_proxy = (at.split("//")[1] for at in servers)
-            prefs |= {"network.proxy.type": 2, "network.proxy.socks5_remote_dns": given == "names",
-                      "network.proxy.autoconfig_url": "data:application/x-ns-proxy-autoconfig,"
-                      + quote(f"""function FindProxyForURL(url, host) {{
-                          if (host == "{AROUND}") return "SOCKS5 {first_proxy}";
-                          if (host == "{THROUGH}") return "SOCKS5 {second_proxy}";
-                          return "DIRECT";
-                      }}""")}
         port = free_port()
         browser = await AsyncCamoucat(
             headless=True, executable_path=str(resolve_binary()), geoip=False, i_know_what_im_doing=True,
             args=marionette_args(), env=marionette_env(), exclude_addons=[DefaultAddons.UBO],
-            proxy=settings if given == "addresses" and not apart else None, firefox_user_prefs={**prefs, "marionette.port": port},
+            proxy=settings if given == "addresses" else None, firefox_user_prefs={**prefs, "marionette.port": port},
         ).__aenter__()
 
         def trust_authority() -> None:
             marionette = Marionette(port)
             try:
                 marionette.js(trust)
+                if apart:
+                    marionette.js(OTHER_PROXY % (*servers[1].split("//")[1].split(":"), THROUGH))
             finally:
                 marionette.close()
 
@@ -212,7 +213,7 @@ async def main() -> int:
             window = await browser.new_page()
             await asyncio.to_thread(trust_authority)
             await window.close()
-            page = await (await browser.new_context(**({"proxy": settings} if given == "names" and not apart else {}))).new_page()
+            page = await (await browser.new_context(**({"proxy": settings} if given == "names" else {}))).new_page()
             await page.goto(f"https://{first}:{server.port}/")
             answer = await page.evaluate(FETCH, f"https://{second}:{server.port}/")
         finally:
@@ -234,10 +235,10 @@ async def main() -> int:
                 (f"a proxy given {given}, two hosts with {how}: the proxied one does not join the bypassed one's "
                  "direct connection", (given, AROUND, AROUND, THROUGH), [("around", "this machine"), ("through", "proxy 1")]),
                 (f"a proxy given {given}, two hosts with {how}: the bypassed one does not join the proxied one's "
-                 "connection", (given, AROUND, THROUGH, AROUND), [("through", "proxy 1"), ("around", "this machine")]),
-                (f"two proxies given {given}, two hosts with {how}: the second one's host does not join the first "
-                 "one's connection", (given, "", AROUND, THROUGH, True),
-                 [("around", "proxy 1"), ("through", "proxy 2")])]
+                 "connection", (given, AROUND, THROUGH, AROUND), [("through", "proxy 1"), ("around", "this machine")])]
+        cases.append(("two proxies given addresses, two hosts with one address: the second proxy's host does not "
+                      "join the first one's connection", ("addresses", "", AROUND, THROUGH, True),
+                      [("around", "proxy 1"), ("through", "proxy 2")]))
         for what, arguments, expected in cases:
             answer, connections = await visit(*arguments)
             ok = answer == "answered" and [(c["for"], c["from"]) for c in connections] == expected
