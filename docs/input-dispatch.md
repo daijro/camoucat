@@ -360,6 +360,20 @@ person could not click either: `fill()` works on it as Playwright's does.
 `fill()` still selects the field's text with `select()` first.
 `browser/tests/playwright/patches/driven-fill-paste.py` checks the events.
 
+### When the page goes away under the keys
+
+A paste takes about 200 ms and a capital leads with Shift, so a page can reload,
+move on, or remove the frame being typed into in the middle of one command. The
+keys go with the document they were for: after each pause `PageAgent` checks
+that the document is still the one shown (`isShown`), and if not it lets go of
+the modifier without an event and returns. The next document gets no key press
+and no text, and the command does not fail. `Page.insertText` and
+`Page.dispatchKeyEvent` go through `SimpleChannel`'s `sendOnce`: other commands
+without an answer are sent again when the page's process or its transport
+changes, and these would then be typed into the next page, or twice into the
+same one. `browser/tests/playwright/patches/driven-keys-page-change.py` cuts a
+paste and a capital at every key.
+
 ## Screenshots
 
 Unless told `caret: "initial"`, Playwright hides the text caret for a

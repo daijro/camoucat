@@ -308,13 +308,39 @@ export class PageHandler {
   async _focusedHost() {
     let host = this._pageHost;
     while (this._hosts.size) {
-      const frameId = await host.page.send('focusedRemoteFrame');
+      let frameId;
+      try {
+        frameId = await host.page.send('focusedRemoteFrame');
+      } catch (e) {
+        if (!this._isGone(host))
+          throw e;
+        // The focus went with the frame, to a document that is still here.
+        host = this._pageHost;
+        continue;
+      }
       const innerHost = frameId && this._innerHost(frameId);
       if (!innerHost)
         break;
       host = innerHost;
     }
     return host;
+  }
+
+  // A frame that was removed, or whose document moved to its embedder's process.
+  _isGone(host) {
+    return !!host.frameHost && this._hosts.get(host.frameHost) !== host;
+  }
+
+  // Keys go to the document that has the focus as they are pressed. One that
+  // goes away while they are takes them with it, as it does a person's.
+  async _sendKeys(method, params) {
+    const host = await this._focusedHost();
+    try {
+      return await host.page.sendOnce(method, params);
+    } catch (e) {
+      if (!this._isGone(host))
+        throw e;
+    }
   }
 
   async dispose() {
@@ -876,8 +902,7 @@ export class PageHandler {
       }
       return;
     }
-    const host = await this._focusedHost();
-    return await host.page.send('dispatchKeyEvent', {type, keyCode, code, key, repeat, location, text});
+    return await this._sendKeys('dispatchKeyEvent', {type, keyCode, code, key, repeat, location, text});
   }
 
   async ['Page.dispatchTouchEvent'](options) {
@@ -1357,8 +1382,7 @@ export class PageHandler {
 
   async ['Page.insertText'](options) {
     await this._awaitUserInputGate();
-    const host = await this._focusedHost();
-    return await host.page.send('insertText', options);
+    return await this._sendKeys('insertText', options);
   }
 
   async ['Page.crash'](options) {
