@@ -93,7 +93,10 @@ The proxy is sent names, over CONNECT and in UDP ASSOCIATE datagrams (WebRTC's
 STUN and TURN servers). Nothing is resolved by the browser, and the resolver an
 authoritative server sees is the exit's. The cost is what the
 table's first column lacks: no HTTPS records, so no real ECH, and Resource Timing shows no
-lookup. HTTP/3 is learnt from `Alt-Svc` alone: the first connection to an
+lookup. HTTPS-First looks up the HTTPS record of an `http://` page by itself;
+it asks for the page's proxy first (`https-first-proxy-dns.patch`), as before
+that is known Firefox takes this host for the resolver.
+HTTP/3 is learnt from `Alt-Svc` alone: the first connection to an
 origin is TCP, and once its `Alt-Svc` is cached the next ones go over QUIC
 through the relay, addressed by name. Without a record there is nothing to
 start QUIC on before the first response, and no QUIC is tried blind. It works

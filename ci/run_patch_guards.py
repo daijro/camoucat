@@ -153,6 +153,7 @@ GROUPS: Dict[str, Tuple[str, ...]] = {
         "http3-https-record-socks5",
         "http3-socks5-no-relay",
         "http3-socks5-udp",
+        "https-first-proxy-dns",
         "juggler-initial-blank-context",
         "juggler-input-gate",
         "nimbus-without-normandy",

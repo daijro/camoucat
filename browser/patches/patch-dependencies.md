@@ -173,6 +173,9 @@ that carries DoH, Juggler gives the proxy addresses and leaves DNS prefetch on,
 and the patch keeps the DoH server's own name from being prefetched on this
 host.
 
+`https-first-proxy-dns.patch` stands alone. It asks the proxy service for the
+proxy of an http:// page before HTTPS-First looks its HTTPS record up.
+
 ## Backports
 
 These patches carry upstream Firefox changes that `browser/upstream.sh`'s

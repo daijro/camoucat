@@ -1252,6 +1252,18 @@ rules:
       rely on network.dns.disablePrefetch for it: prefetch is on by design in
       that mode, and uBlock Origin turns it off too late.
 
+  - id: https-first-asks-for-the-proxy
+    title: HTTPS-First's own lookup of a page's HTTPS record waits until its proxy is known
+    check: manual   # browser/tests/playwright/patches/https-first-proxy-dns.py
+    evidence:
+      - "nsHTTPSOnlyUtils.cpp: TestHTTPAnswerRunnable::Run asks the channel who resolves names as soon as an http:// page is opened; nsHttpChannel answers that this machine does until its proxy is resolved, and an intercepted channel always does"
+      - "2026-12-25: with a proxy filter that answers 150 ms late, the name of every http:// page opened with GET was resolved by this host, behind a SOCKS5 and an HTTP proxy; without the delay, about 1 in 30"
+    rationale: >-
+      A page's name must not reach this host's resolver behind a proxy that
+      resolves it. Do not drop the lookup when the proxy is unknown: with no
+      proxy Firefox makes it, and the network's resolver sees it. So the proxy
+      is asked for, and the lookup made if it leaves names to the browser.
+
   - id: optimistic-data-is-opt-in-and-tls-only
     title: A TLS ClientHello may travel behind the SOCKS5 CONNECT request, only when a pref asks for it
     check: manual   # browser/tests/playwright/patches/socks5-optimistic-data.py
