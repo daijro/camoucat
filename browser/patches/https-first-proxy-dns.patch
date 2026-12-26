@@ -1,5 +1,5 @@
 diff --git a/dom/security/nsHTTPSOnlyUtils.cpp b/dom/security/nsHTTPSOnlyUtils.cpp
-index 051b13e673..ea699749e7 100644
+index 051b13e673..358319b918 100644
 --- a/dom/security/nsHTTPSOnlyUtils.cpp
 +++ b/dom/security/nsHTTPSOnlyUtils.cpp
 @@ -10,6 +10,7 @@
@@ -37,7 +37,7 @@ index 051b13e673..ea699749e7 100644
  
  TestHTTPAnswerRunnable::TestHTTPAnswerRunnable(
      nsIURI* aURI, mozilla::net::DocumentLoadListener* aDocumentLoadListener)
-@@ -1140,36 +1145,70 @@ TestHTTPAnswerRunnable::GetInterface(const nsIID& aIID, void** aResult) {
+@@ -1140,36 +1145,75 @@ TestHTTPAnswerRunnable::GetInterface(const nsIID& aIID, void** aResult) {
    return QueryInterface(aIID, aResult);
  }
  
@@ -72,6 +72,11 @@ index 051b13e673..ea699749e7 100644
 +                                         nsIChannel* aChannel,
 +                                         nsIProxyInfo* aProxyInfo,
 +                                         nsresult aStatus) {
++  // Nothing is known of the proxy, so this machine must not be asked.
++  if (NS_FAILED(aStatus)) {
++    return NS_OK;
++  }
++
 +  // If the channel will be proxied and the proxy is responsible for DNS
 +  // resolution, skip the HTTPS RR lookup to avoid leaking the host name
 +  if (aProxyInfo &&
