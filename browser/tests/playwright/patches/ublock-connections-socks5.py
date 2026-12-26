@@ -59,6 +59,14 @@ preferences in place before the page is opened:
       and their types, and no QUIC connection of one datagram;
     * no name is resolved by this machine, the resolver's included.
 
+The site, the resolver and the proxy are this one process. When the machine
+does not run it for 50 ms, an answer leaves that much later than planned, and
+stock Firefox opens TCP too. The guard therefore records when each DNS answer
+left and when it was itself held up. An unexpected TCP connection that began
+after its name's answer, or the guard, was late says nothing of the browser,
+and the page is opened again. One that began with everything on time fails the
+guard, however the other visits went; so does never getting a visit to judge.
+
     python browser/tests/playwright/patches/ublock-connections-socks5.py
 """
 
@@ -101,6 +109,7 @@ NEAR, FAR = 0.004, 0.1
 # twice, and the page's name for the page and its icon. Which QUIC connection
 # carries the EventSource, the fetch and the font differs from run to run, in
 # stock too, so it is not compared.
+# Every TCP connection goes to the port the HTTPS record names.
 REFERENCE = {
     NEAR: {"tcp names": [], "over tcp": [],
            "over h3": ["css", "css", "es", "fetch", "font", "img", "page", "page", "video"]},
@@ -111,6 +120,12 @@ REFERENCE = {
 # together, so with a resolver that answers at once the first of them are on
 # their way before the stylesheet is asked for, and nothing is held back.
 RESOLVER = 0.02
+# From how much later than planned an answer counts as late. Firefox gives the
+# HTTPS record 25 ms and a QUIC attempt 50 ms before it opens TCP.
+LATE = 0.01
+# How often a page is opened for one visit in which nothing the site sees wrong
+# follows a late answer.
+VISITS = 10
 PAGE = """<!doctype html><html><head><title>page</title>
 <script>
 new EventSource('https://es.{zone}:{port}/es');
@@ -239,7 +254,7 @@ class Site:
         as behind a handshake over that distance."""
         loop = asyncio.get_running_loop()
         to_url = writer.get_extra_info("sockname")[1] == self.url_port
-        connection = {"port": "the URL's" if to_url else "the record's", "requests": []}
+        connection = {"port": "the URL's" if to_url else "the record's", "requests": [], "at": loop.time()}
         self.tcp.append(connection)
         up_reader, up_writer = await asyncio.open_connection("127.0.0.1", self._tls.sockets[0].getsockname()[1])
         self._inner[up_writer.get_extra_info("sockname")[1]] = connection
@@ -321,6 +336,22 @@ class Resolver(record.Resolver):
         self.delay = RESOLVER
         self.http2 = True
         self.alpn = (b"h3", b"h2")
+        self.first_asked = {}  # name -> when
+        self.late = []  # (name, when it was asked, when the late answer left)
+
+    async def answer(self, query: bytes) -> bytes:
+        at, labels = 12, []
+        while query[at]:
+            labels.append(query[at + 1:at + 1 + query[at]].decode().lower())
+            at += query[at] + 1
+        name = next(label for label in labels if not label.startswith("_"))
+        loop = asyncio.get_running_loop()
+        asked = loop.time()
+        self.first_asked.setdefault(name, asked)
+        answer = await super().answer(query)
+        if loop.time() - asked - self.delay >= LATE:
+            self.late.append((name, asked, loop.time()))
+        return answer
 
 
 class Network:
@@ -330,6 +361,31 @@ class Network:
         self._cert, self._key = cert, key
         self.resolver = Resolver(cert, key)
         self.site = Site(cert, key, distance)
+        self.held_up = []  # (from, until): when this process did not run
+
+    async def watch(self) -> None:
+        loop = asyncio.get_running_loop()
+        while True:
+            before = loop.time()
+            await asyncio.sleep(0.002)
+            if loop.time() - before - 0.002 >= LATE:
+                self.held_up.append((before, loop.time()))
+
+    def excused(self, expected: list) -> bool:
+        """Whether the site saw TCP connections other than one that carries
+        nothing for each name in expected, all of them after a late answer."""
+        left, unexpected = list(expected), []
+        for connection in self.site.tcp:
+            name = str(connection.get("name", "")).split(".")[0]
+            if name in left and connection["port"] == "the record's" and not connection["requests"]:
+                left.remove(name)
+            else:
+                unexpected.append((name, connection["at"]))
+        late = [(None, *when) for when in self.held_up] + self.resolver.late
+        return bool(unexpected) and all(
+            any(whose in (None, name) and begun <= at and left_at >= self.resolver.first_asked.get(name, at)
+                for whose, begun, left_at in late)
+            for name, at in unexpected)
 
     async def start(self) -> None:
         while True:
@@ -343,8 +399,10 @@ class Network:
         self.doh_by_address = await self.resolver.start()
         doh_port = self.doh_by_address.split(":")[2].split("/")[0]
         self.doh_by_name = f"https://doh.{ZONE}:{doh_port}/dns-query"
+        self._watching = asyncio.ensure_future(self.watch())
 
     def close(self) -> None:
+        self._watching.cancel()
         for closing in (self.site, self.resolver):
             closing.close()
 
@@ -442,6 +500,7 @@ async def visit(binary: Path, cert: str, key: str, trust: str, distance: float, 
     log.cleanup()
     profile.cleanup()
     seen = network.seen()
+    seen["excused"] = network.excused(REFERENCE[distance]["tcp names"])
     seen["speculative limit"] = limit
     seen["resolved here"] = resolved.count("Calling getaddrinfo")
     if proxy:
@@ -465,20 +524,32 @@ async def main() -> int:
     tmp = tempfile.TemporaryDirectory()
     cert, key, trust = authority(tmp.name)
 
+    async def judged(distance: float, proxied: bool, passes) -> dict:
+        """The first visit that passes, or fails with every answer on time."""
+        for _ in range(VISITS):
+            seen = await visit(binary, cert, key, trust, distance, proxied)
+            if passes(seen) or not seen["excused"]:
+                return seen
+            print(f"  not judged, answers were late: {seen['tcp']}", flush=True)
+        return seen
+
     checks = []
     address = record.PublicAddress()
     try:
         for distance in (NEAR, FAR):
             where = f"a site {distance * 1000:.0f} ms away"
-            direct = await visit(binary, cert, key, trust, distance, False)
+
+            def as_stock(seen: dict) -> bool:
+                return all(seen[what] == expected for what, expected in REFERENCE[distance].items())
+
+            direct = await judged(distance, False, as_stock)
             checks.append((f"{where}, no proxy: uBlock Origin's preferences are set, the site sees the connections "
                            "stock Firefox makes at this distance and no name is resolved here",
                            direct["speculative limit"] == 0
-                           and all(direct[what] == expected for what, expected in REFERENCE[distance].items())
-                           and not direct["resolved here"], direct))
+                           and as_stock(direct) and not direct["resolved here"], direct))
             checks.append((f"{where}, no proxy: the resolver is asked nothing about the preconnected name",
                            not any(name.startswith("preconnect") for name, _ in direct["asked"]), direct["asked"]))
-            seen = await visit(binary, cert, key, trust, distance, True)
+            seen = await judged(distance, True, lambda seen: same(seen, direct))
             checks.append((f"{where}, behind the proxy: the site sees what it sees with no proxy",
                            seen["speculative limit"] == 0 and same(seen, direct), seen))
             checks.append((f"{where}, behind the proxy: the proxy is given the resolver's name alone, "
