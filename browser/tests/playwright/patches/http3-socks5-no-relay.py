@@ -27,7 +27,9 @@ What PASS means:
     * relays that are granted once Firefox has closed the connections they are
       for: their associations are let go at once, and not kept for ever;
     * a relay that is granted and lost, with the timer of another request to
-      the host due as the lost connection is let go: the browser lives.
+      the host due as the lost connection is let go: the browser lives;
+    * with no proxy, a burst whose QUIC an origin refuses is paced as Firefox
+      paces it.
 
     python browser/tests/playwright/patches/http3-socks5-no-relay.py
 """
@@ -269,7 +271,7 @@ async def main() -> int:
 
     async def run(given: str) -> None:
         """Every fault with one browser, behind a proxy given names or
-        addresses."""
+        addresses, or with none and an origin that refuses QUIC."""
         h3, tcp, resolver, proxy = await origin(), await origin(PlainOrigin), record.Resolver(cert, key), FaultyProxy()
         resolver.http2 = True
         serial = iter(range(100000))
@@ -279,7 +281,7 @@ async def main() -> int:
         prefs = {"network.http.http3.disable_when_third_party_roots_found": False}
         server = {"server": await proxy.start()}
         proxy.names = dict.fromkeys(hosts + plain, ADDRESS)
-        if given == "addresses":
+        if given != "names":
             resolver.ports = dict.fromkeys(hosts, h3.port)
             resolver.ports.update(dict.fromkeys(plain, 1))  # names no port of the origin's
             prefs |= {"network.trr.mode": 3, "network.trr.uri": await resolver.start(),
@@ -305,11 +307,12 @@ async def main() -> int:
         window = await browser.new_page()
         main_process = await asyncio.to_thread(chrome, trust, "return Services.appinfo.processID;")
         await window.close()
-        options = {} if given == "addresses" else {"proxy": server}
+        options = {"proxy": server} if given == "names" else {}
 
         def check(what: str, ok: bool, seen) -> None:
             checks.append(ok)
-            print(f"  {'PASS' if ok else 'FAIL'}  a proxy given {given}, {what}: {seen}", flush=True)
+            behind = f"a proxy given {given}" if given != "nothing" else "no proxy"
+            print(f"  {'PASS' if ok else 'FAIL'}  {behind}, {what}: {seen}", flush=True)
 
         def urls(names, target) -> list:
             return [f"https://{name}:{target.port}/" for name in names]
@@ -329,22 +332,31 @@ async def main() -> int:
             return *slowest, errors
 
         try:
-            if given == "addresses":
+            if given != "names":
                 # Firefox lets a few requests of a burst go at once and paces the
                 # rest. One sent to QUIC while it waited its turn lost it, and
                 # started over TCP when the refused connections were gone. The
                 # first burst shows it, as Firefox paces no other after that.
+                # With no proxy Firefox's pacing is left as it is.
                 page = await (await browser.new_context()).new_page()
                 await page.goto(urls(plain[:1], tcp)[0])
                 await asyncio.to_thread(chrome, f"Services.prefs.setIntPref('{PACED}', 1); return 1;")
                 proxy.now = "refuse"
+                if given == "nothing":
+                    h3._quic.close()
                 took = await page.evaluate(FETCH, [urls([next(fresh) for _ in range(BURST)], h3), GIVE_UP_SECONDS])
                 await asyncio.to_thread(chrome, f"Services.prefs.clearUserPref('{PACED}'); return 1;")
                 await page.context.close()
                 proxy.now = None
+                slowest = max((t for t in took if not isinstance(t, str)), default=GIVE_UP_SECONDS)
+                if given == "nothing":
+                    # Until the connections the refused ones left behind are gone,
+                    # which takes 0.9 s.
+                    check("QUIC refused, paced: held back as in Firefox, and served",
+                          all(not isinstance(t, str) for t in took) and slowest > REFUSED_SECONDS, f"{slowest:.2f} s")
+                    return
                 check(f"refuse, paced: requests take at most {REFUSED_SECONDS} s",
-                      all(not isinstance(t, str) and t <= REFUSED_SECONDS for t in took),
-                      f"{max((t for t in took if not isinstance(t, str)), default=GIVE_UP_SECONDS):.2f} s")
+                      all(not isinstance(t, str) and t <= REFUSED_SECONDS for t in took), f"{slowest:.2f} s")
             await burst()  # the connections a browser makes once
             for fault, limit in (("refuse", REFUSED_SECONDS), ("silent", SILENT_SECONDS),
                                  ("unroutable", REFUSED_SECONDS)):
@@ -423,12 +435,12 @@ async def main() -> int:
                 await browser.close()
             except Exception:  # it is gone, which the last check says
                 pass
-            for closing in (h3, tcp, proxy, *([resolver] if given == "addresses" else [])):
+            for closing in (h3, tcp, proxy, *([resolver] if given != "names" else [])):
                 closing.close()
 
     address = record.PublicAddress()
     try:
-        for given in ("names", "addresses"):
+        for given in ("names", "addresses", "nothing"):
             await run(given)
     finally:
         address.close()
