@@ -61,11 +61,14 @@ preferences in place before the page is opened:
 
 The site, the resolver and the proxy are this one process. When the machine
 does not run it for 50 ms, an answer leaves that much later than planned, and
-stock Firefox opens TCP too. The guard therefore records when each DNS answer
-left and when it was itself held up. An unexpected TCP connection that began
-after its name's answer, or the guard, was late says nothing of the browser,
-and the page is opened again. One that began with everything on time fails the
-guard, however the other visits went; so does never getting a visit to judge.
+stock Firefox opens TCP too; so it does when the machine does not run the
+browser, whose timers then run out on an answer it has yet to read. The guard
+therefore records when each DNS answer left, when it was itself held up, and
+when the browser's main and network threads waited for a processor. An
+unexpected TCP connection that began after one of these was late says nothing
+of the browser, and the page is opened again. One that began with everything on
+time fails the guard, however the other visits went; so does never getting a
+visit to judge.
 
     python browser/tests/playwright/patches/ublock-connections-socks5.py
 """
@@ -123,6 +126,10 @@ RESOLVER = 0.02
 # From how much later than planned an answer counts as late. Firefox gives the
 # HTTPS record 25 ms and a QUIC attempt 50 ms before it opens TCP.
 LATE = 0.01
+# How often the browser's threads are asked how long they waited to run, and the
+# ones a connection is made on.
+WAITED = 0.02
+THREADS = ("Socket Thread", "TRR Background")
 # How often a page is opened for one visit in which nothing the site sees wrong
 # follows a late answer.
 VISITS = 10
@@ -361,7 +368,8 @@ class Network:
         self._cert, self._key = cert, key
         self.resolver = Resolver(cert, key)
         self.site = Site(cert, key, distance)
-        self.held_up = []  # (from, until): when this process did not run
+        self.held_up = []  # (from, until): when this process or the browser's did not run
+        self.browser = None  # the browser's process while it is watched
 
     async def watch(self) -> None:
         loop = asyncio.get_running_loop()
@@ -370,6 +378,32 @@ class Network:
             await asyncio.sleep(0.002)
             if loop.time() - before - 0.002 >= LATE:
                 self.held_up.append((before, loop.time()))
+
+    def waited(self) -> dict:
+        """How long, in seconds, each of the browser's THREADS and its main
+        one have been ready to run without a processor to run on."""
+        def wait(thread: Path) -> float:
+            return int((thread / "schedstat").read_text().split()[1]) / 1e9
+
+        tasks = Path(f"/proc/{self.browser}/task")
+        waited = {str(self.browser): wait(tasks / str(self.browser))}
+        for thread in tasks.iterdir():
+            try:
+                if (thread / "comm").read_text().strip() in THREADS:
+                    waited[thread.name] = wait(thread)
+            except (FileNotFoundError, ProcessLookupError):  # the thread ended meanwhile
+                continue
+        return waited
+
+    async def watch_browser(self) -> None:
+        loop = asyncio.get_running_loop()
+        since, before = loop.time(), self.waited()
+        while True:
+            await asyncio.sleep(WAITED)
+            now, waited = loop.time(), self.waited()
+            if any(time - before.get(thread, time) >= LATE for thread, time in waited.items()):
+                self.held_up.append((since, now))
+            since, before = now, waited
 
     def excused(self, expected: list) -> bool:
         """Whether the site saw TCP connections other than one that carries
@@ -382,8 +416,12 @@ class Network:
             else:
                 unexpected.append((name, connection["at"]))
         late = [(None, *when) for when in self.held_up] + self.resolver.late
+        asked = self.resolver.first_asked
+        # A connection given up before its ClientHello names nobody: it can be
+        # any name's.
         return bool(unexpected) and all(
-            any(whose in (None, name) and begun <= at and left_at >= self.resolver.first_asked.get(name, at)
+            any((not name or whose in (None, name)) and begun <= at
+                and left_at >= (asked.get(name, at) if name else min(asked.values(), default=at))
                 for whose, begun, left_at in late)
             for name, at in unexpected)
 
@@ -429,16 +467,17 @@ def authority(directory: str) -> tuple:
                        f".addCertFromBase64('{ca_der}', 'C,,'); return true;")
 
 
-def prepare(port: int, trust: str) -> int:
+def prepare(port: int, trust: str) -> tuple:
     """Trusts the guard's authority and waits for uBlock Origin to have set
-    its preferences. Returns network.http.speculative-parallel-limit."""
+    its preferences. Returns network.http.speculative-parallel-limit and the
+    browser's process."""
     marionette = Marionette(port)
     try:
         marionette.js(trust)
         deadline = time.time() + 30
         while (limit := marionette.js(SPECULATIVE_LIMIT)) and time.time() < deadline:
             time.sleep(0.1)
-        return limit
+        return limit, marionette.js("return Services.appinfo.processID;")
     finally:
         marionette.close()
 
@@ -486,11 +525,16 @@ async def visit(binary: Path, cert: str, key: str, trust: str, distance: float, 
     try:
         # Marionette's session needs a window to attach to.
         window = await context.new_page()
-        limit = await asyncio.to_thread(prepare, port, trust)
+        limit, network.browser = await asyncio.to_thread(prepare, port, trust)
         await window.close()
         page = await context.new_page()
+        watching = asyncio.ensure_future(network.watch_browser())
         await page.goto(network.url)
         await asyncio.sleep(4)
+        # One that has stopped recorded nothing since: that is raised here.
+        if watching.done():
+            watching.result()
+        watching.cancel()
     finally:
         await context.close()
         network.close()
@@ -530,7 +574,7 @@ async def main() -> int:
             seen = await visit(binary, cert, key, trust, distance, proxied)
             if passes(seen) or not seen["excused"]:
                 return seen
-            print(f"  not judged, answers were late: {seen['tcp']}", flush=True)
+            print(f"  not judged, something was late: {seen['tcp']}", flush=True)
         return seen
 
     checks = []
