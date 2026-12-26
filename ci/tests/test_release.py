@@ -4,11 +4,12 @@ import argparse
 import json
 import re
 import shutil
+from datetime import datetime, timedelta, timezone
 
 import pytest
 import yaml
 
-from ci import browser_inputs, check_no_driver, release
+from ci import browser_inputs, check_no_driver, release, upstream_schedule
 from ci._util import read_upstream_sh
 from ci.release import (
     is_gate_check,
@@ -16,9 +17,10 @@ from ci.release import (
     library_changed,
     next_browser_release,
     paired_release,
+    pending_prereleases,
     plan_prerelease,
     plan_stable,
-    train_promotion,
+    stable_tag,
 )
 
 PYPI = ["0.5.5", "0.5.6", "0.5.6b1"]
@@ -93,18 +95,12 @@ def test_library_tags_order_as_versions_and_never_as_browser_tags():
     assert next_browser_release("beta.32", ["v0.5.7b40"]) == "beta.32"
 
 
-def test_the_train_promotes_the_newest_prerelease_to_its_own_version():
-    tags = ["v0.5.7", "v0.5.8b1", "v0.5.8b2", "v156.0.1-beta.38"]
-    assert train_promotion(tags) == ("v0.5.8b2", "v0.5.8")
-
-
-@pytest.mark.parametrize("tags", [
-    ["v0.5.7", "v0.5.8b1", "v0.5.8"],  # nothing was cut since the last promotion
-    ["v156.0.1-beta.38"],
-    [],
-])
-def test_the_train_promotes_nothing_without_a_new_prerelease(tags):
-    assert train_promotion(tags) is None
+def test_pending_prereleases_are_those_after_the_last_stable_release():
+    tags = ["v0.5.6b1", "v0.5.7", "v0.5.8b1", "v0.5.8b10", "v0.5.8b2", "v156.0.1-beta.38"]
+    assert pending_prereleases(tags) == (["v0.5.8b10", "v0.5.8b2", "v0.5.8b1"], "v0.5.7")
+    assert pending_prereleases(tags + ["v0.5.8"]) == ([], "v0.5.8")
+    assert pending_prereleases(["v156.0.1-beta.38"]) == ([], None)
+    assert stable_tag("v0.5.8b10") == "v0.5.8"
 
 
 def _labels_and_issues(label_exists, issues):
@@ -119,19 +115,15 @@ def _labels_and_issues(label_exists, issues):
     return fake
 
 
-@pytest.mark.parametrize("label_exists, issues", [
-    (False, []),  # a missing label would read as "no regressions"
-    (True, [{"number": 900}]),
-])
-def test_the_train_refuses_to_promote_over_a_regression(monkeypatch, label_exists, issues):
-    monkeypatch.setattr(release, "http_json", _labels_and_issues(label_exists, issues))
-    with pytest.raises(SystemExit):
-        release.require_no_regressions()
-
-
-def test_the_train_promotes_when_no_regression_is_open(monkeypatch):
+def test_open_regressions_needs_the_label_to_exist(monkeypatch):
+    """A missing label would read as "no regressions"."""
+    monkeypatch.setattr(release, "http_json", _labels_and_issues(True, [{"number": 900}]))
+    assert release.open_regressions() == ["#900"]
     monkeypatch.setattr(release, "http_json", _labels_and_issues(True, []))
-    release.require_no_regressions()
+    assert release.open_regressions() == []
+    monkeypatch.setattr(release, "http_json", _labels_and_issues(False, []))
+    with pytest.raises(SystemExit):
+        release.open_regressions()
 
 
 def _target(monkeypatch, tmp_path, event, ref):
@@ -151,20 +143,86 @@ def test_a_stable_tag_promotes_its_own_commit(monkeypatch, tmp_path, event):
     assert _target(monkeypatch, tmp_path, event, "refs/tags/v0.5.10") == {"sha": "a" * 40, "tag": "v0.5.10"}
 
 
-def test_the_train_hands_its_promotion_to_the_prereleases_commit(monkeypatch, tmp_path):
+@pytest.fixture
+def train(monkeypatch, tmp_path):
+    """A scheduled run: which tags exist, the Firefox each ref builds, and the world outside."""
+    state = {
+        "tags": {"v0.5.9": "158.0", "v0.5.10b3": "159.0"}, "main": "159.0", "firefox": "160.0",
+        "age": timedelta(days=9), "regressions": [], "cut_before": False, "attacked": [],
+    }
+
+    def fake_run(cmd, **_):
+        if cmd[:2] == ["git", "tag"]:
+            return argparse.Namespace(stdout="\n".join([*state["tags"], "v159.0-beta.44"]), ok=True)
+        assert cmd[:2] == ["git", "rev-list"], cmd
+        return argparse.Namespace(stdout=f"sha-of-{cmd[-1]}\n", ok=True)
+
+    def current():
+        if isinstance(state["firefox"], Exception):
+            raise state["firefox"]
+        return upstream_schedule.parse_version(state["firefox"])
+
+    monkeypatch.setattr(release, "run", fake_run)
+    monkeypatch.setattr(release, "firefox_at",
+                        lambda ref: upstream_schedule.parse_version(state["tags"].get(ref, state["main"])))
+    monkeypatch.setattr(release, "prerelease_published", lambda tag: datetime.now(timezone.utc) - state["age"])
+    monkeypatch.setattr(release, "open_regressions", lambda: state["regressions"])
+    monkeypatch.setattr(release, "already_cut", lambda sha: state["cut_before"])
+    monkeypatch.setattr(upstream_schedule, "current_firefox", current)
+    monkeypatch.setattr(upstream_schedule, "fetch_attacked_fixes",
+                        lambda: [upstream_schedule.parse_version(v) for v in state["attacked"]])
+
+    def go(**changes):
+        state.update(changes)
+        (tmp_path / "out").unlink(missing_ok=True)
+        return _target(monkeypatch, tmp_path, "schedule", "refs/heads/main")
+    return go
+
+
+def test_a_new_firefox_promotes_the_prerelease_before_it(train):
     """The schedule runs main's workflow, which may call ci/ commands the
     prerelease's commit does not have (the train of 2026-12-01 failed on one), so
     it releases nothing itself: no `sha`, only what to hand off."""
-    sha = "b" * 40
+    assert train() == {"train_sha": "sha-of-v0.5.10b3", "train_tag": "v0.5.10", "cut": "true"}
 
-    def fake_run(cmd, **_):
-        out = "v0.5.9\nv0.5.10b3\nv159.0-beta.44" if cmd[:2] == ["git", "tag"] else sha
-        return argparse.Namespace(stdout=out, ok=True)
 
-    monkeypatch.setattr(release, "run", fake_run)
-    monkeypatch.setattr(release, "require_no_regressions", lambda: None)
-    assert _target(monkeypatch, tmp_path, "schedule", "refs/heads/main") == {
-        "train_sha": sha, "train_tag": "v0.5.10"}
+def test_the_same_firefox_again_does_nothing(train):
+    assert train(firefox="159.0.2") == {"cut": "false"}
+    # the run after a promotion
+    assert train(firefox="160.0", tags={"v0.5.9": "158.0", "v0.5.10b3": "159.0", "v0.5.10": "159.0"}) == {
+        "cut": "false"}
+
+
+def test_an_open_regression_holds_the_promotion_but_not_the_cut(train):
+    assert train(regressions=["#900"]) == {"cut": "false"}
+    assert train(regressions=["#900"], main="160.0") == {"cut": "true"}
+
+
+@pytest.mark.parametrize("broken", [ValueError("not a Firefox release version: None"), OSError("no route")])
+def test_a_broken_mozilla_answer_changes_nothing(train, tmp_path, broken):
+    with pytest.raises(type(broken)):
+        train(firefox=broken, main="160.0")
+    assert (tmp_path / "out").read_text() == ""
+
+
+def test_main_on_a_newer_firefox_is_cut_once_per_commit(train):
+    assert train(firefox="159.0", main="160.0") == {"cut": "true"}
+    assert train(firefox="159.0", main="160.0", cut_before=True) == {"cut": "false"}
+
+
+def test_a_fix_for_a_hole_used_in_attacks_is_promoted_early_through_the_same_checks(train):
+    early = {"firefox": "159.0.1", "tags": {"v0.5.9": "158.0", "v0.5.10b3": "159.0.1"}, "main": "159.0.1",
+             "attacked": ["159.0.1"]}
+    assert train(**early)["train_tag"] == "v0.5.10"
+    assert "train_tag" not in train(**early, regressions=["#900"])
+
+
+def test_a_prereleases_age_is_that_of_its_last_upload(monkeypatch):
+    pypi = {"releases": {"0.5.10b3": [{"upload_time_iso_8601": "2026-12-20T10:00:00.000000Z"}]}}
+    npm = {"time": {"0.5.10-beta.3": "2026-12-20T11:00:00.000Z", "0.5.10-beta.30": "2026-12-26T11:00:00.000Z"}}
+    monkeypatch.setattr(release, "http_json", lambda url, **_: pypi if "pypi" in url else npm)
+    assert release.prerelease_published("v0.5.10b3") == datetime(2026, 12, 20, 11, tzinfo=timezone.utc)
+    assert release.prerelease_published("v0.5.10b4") is None
 
 
 def test_a_prerelease_is_cut_from_main_only(monkeypatch):

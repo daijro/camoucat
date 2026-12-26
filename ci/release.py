@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Release plumbing for .github/workflows/release.yml.
 
-Releases ride a train, on the 1st and 15th of each month. The scheduled run
-promotes the newest prerelease to stable: the browser release it pairs with is
+Releases follow Firefox, with stable one version behind (ci/upstream_schedule.py).
+The scheduled run promotes a prerelease to stable once Firefox has moved to the
+next major version: the browser release it pairs with is
 marked stable and latest (no rebuild), and its library version without the bN
-suffix goes to PyPI and npm `latest`. A promotion is refused while an issue
-labelled `regression` is open. The run then dispatches a cut: main is tested
+suffix goes to PyPI and npm `latest`. Nothing is promoted while an issue
+labelled `regression` is open. After a promotion, or when main has moved to a
+newer Firefox, the run dispatches a cut: main is tested
 (unless main's own run already passed on it), and a browser prerelease is built if the browser's sources changed (a GitHub
 prerelease with its own release number), then -- if the library changed -- the
 Python package on PyPI and the npm package under the `next` dist-tag. A cut is
@@ -60,10 +62,12 @@ import os
 import re
 import sys
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, List, Optional, Sequence, Tuple
 
 from ._util import BROWSER, BROWSER_ROOT, REPO_ROOT, die, gh_headers, http_json, log, read_upstream_sh, run, set_output
+from . import upstream_schedule
 from .browser_inputs import BROWSER_DIRS, BROWSER_FILES, NON_NATIVE_SCRIPTS, source_digest
 
 PYPI_PROJECT = "camoucat"
@@ -336,17 +340,24 @@ def last_library_tag(tags: Iterable[str]) -> Optional[str]:
     return max(keyed)[1] if keyed else None
 
 
-def train_promotion(tags: Iterable[str]) -> Optional[Tuple[str, str]]:
-    """The library prerelease the train promotes, and the stable tag it becomes.
+def pending_prereleases(tags: Iterable[str]) -> Tuple[List[str], Optional[str]]:
+    """The library prereleases newer than the last stable release, newest first, and that release."""
+    keyed = sorted(((k, t) for t in tags if (k := library_version_key(t))), reverse=True)
+    stable = next((t for _, t in keyed if STABLE_TAG.match(t)), None)
+    pending: List[str] = []
+    for _, tag in keyed:
+        if tag == stable:
+            break
+        pending.append(tag)
+    return pending, stable
 
-    None when the newest library tag is already a stable release: nothing was
-    cut since the last promotion.
-    """
-    last = last_library_tag(tags)
-    m = LIBRARY_TAG.match(last or "")
+
+def stable_tag(prerelease: str) -> str:
+    """v0.5.8b2 -> v0.5.8"""
+    m = LIBRARY_TAG.match(prerelease)
     if not m or m[4] is None:
-        return None
-    return last, f"v{m[1]}.{m[2]}.{m[3]}"
+        raise ValueError(f"{prerelease!r} is not a library prerelease tag")
+    return f"v{m[1]}.{m[2]}.{m[3]}"
 
 
 def is_library_source(rel: str) -> bool:
@@ -527,6 +538,47 @@ def registry_versions() -> Tuple[List[str], List[str]]:
             fetch(f"https://registry.npmjs.org/{NPM_PACKAGE}", "versions"))
 
 
+def prerelease_published(tag: str) -> Optional[datetime]:
+    """When the prerelease `tag` reached users: the later of its uploads to PyPI and npm.
+
+    Its browser is published before it, so it has been out at least as long.
+    """
+    import urllib.error
+
+    m = LIBRARY_TAG.match(tag)
+    if not m or m[4] is None:
+        return None
+    base = f"{m[1]}.{m[2]}.{m[3]}"
+    uploads: List[str] = []
+    for url, find in (
+        (f"https://pypi.org/pypi/{PYPI_PROJECT}/json",
+         lambda d: [f["upload_time_iso_8601"] for f in d.get("releases", {}).get(f"{base}b{m[4]}", [])]),
+        (f"https://registry.npmjs.org/{NPM_PACKAGE}",
+         lambda d: [t for v, t in d.get("time", {}).items() if v == f"{base}-beta.{m[4]}"]),
+    ):
+        try:
+            uploads += find(http_json(url))
+        except urllib.error.HTTPError as err:
+            if err.code != 404:
+                raise
+    return max((datetime.fromisoformat(u.replace("Z", "+00:00")) for u in uploads), default=None)
+
+
+def firefox_at(ref: str) -> upstream_schedule.Version:
+    """The Firefox version the tree at `ref` builds."""
+    text = run(["git", "show", f"{ref}:browser/upstream.sh"], cwd=REPO_ROOT, check=True).stdout
+    m = re.search(r"^version=(\S+)", text, re.M)
+    return upstream_schedule.parse_version(m[1] if m else None)
+
+
+def already_cut(sha: str) -> bool:
+    """Whether a cut of `sha` was dispatched before, however it ended: a failed one
+    is re-run by a person, not dispatched again by every scheduled run."""
+    runs = http_json(f"https://api.github.com/repos/{repo_name()}/actions/workflows/release.yml/runs"
+                     f"?event=workflow_dispatch&branch=main&head_sha={sha}&per_page=1", headers=gh_headers())
+    return runs["total_count"] > 0
+
+
 def checked_in_version() -> str:
     m = re.search(r'^version = "([^"]+)"', PYPROJECT.read_text(), re.M)
     if not m:
@@ -542,8 +594,8 @@ def repo_name() -> str:
 # commands
 # ---------------------------------------------------------------------------
 
-def require_no_regressions() -> None:
-    """No open issue carries the regression label, and the label exists.
+def open_regressions() -> List[str]:
+    """The open issues that carry the regression label. Fails when the label does not exist.
 
     A missing label would make the query come back empty, which reads as "no
     regressions" when nobody could have marked one.
@@ -559,20 +611,20 @@ def require_no_regressions() -> None:
         raise
     issues = http_json(f"{base}/issues?labels={REGRESSION_LABEL}&state=open&per_page=100",
                        headers=gh_headers())
-    if issues:
-        die(f"not promoting while issues labelled '{REGRESSION_LABEL}' are open: "
-            + ", ".join(f"#{i['number']}" for i in issues))
+    return [f"#{i['number']}" for i in issues]
 
 
 def cmd_target(_: argparse.Namespace) -> int:
     """The commit this run releases and, for a promotion, the stable tag it gets.
 
     A tag, pushed or dispatched on, names both. A dispatch on main cuts main as
-    it is. The scheduled train releases nothing itself: it names the newest
-    library prerelease, at the commit it was cut from, as `train_sha` and
-    `train_tag` (or nothing when none was cut since the last promotion), and
-    the hand-off job dispatches the promotion on that tag, so it runs that
-    commit's own workflow and ci/ rather than main's, which may have outgrown it.
+    it is. The scheduled run releases nothing itself: when a prerelease is due
+    (upstream_schedule.decide), it names the commit that was cut from as
+    `train_sha` and its stable tag as `train_tag`, and the hand-off job
+    dispatches the promotion on that tag, so it runs that commit's own workflow
+    and ci/ rather than main's, which may have outgrown it. `cut` is true when
+    main should be cut: after a promotion, or once main has moved to a newer
+    Firefox than the newest library release.
     """
     event, ref = os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"]
     if event == "push" or (event == "workflow_dispatch" and ref.startswith("refs/tags/")):
@@ -585,16 +637,25 @@ def cmd_target(_: argparse.Namespace) -> int:
         set_output("sha", os.environ["GITHUB_SHA"])
         return 0
     tags = run(["git", "tag", "-l", "v*"], cwd=REPO_ROOT, check=True).stdout.split()
-    found = train_promotion(tags)
-    if found is None:
-        log("nothing to promote: no library prerelease was cut since the last stable release")
-        return 0
-    prerelease, tag = found
-    require_no_regressions()
-    sha = run(["git", "rev-list", "-n", "1", prerelease], cwd=REPO_ROOT, check=True).stdout.strip()
-    log(f"handing {prerelease} ({sha[:10]}) to its own workflow to promote as {tag}")
-    set_output("train_sha", sha)
-    set_output("train_tag", tag)
+    pending, stable = pending_prereleases(tags)
+    decision = upstream_schedule.decide(
+        pending, firefox_at, stable, upstream_schedule.current_firefox(), prerelease_published,
+        upstream_schedule.fetch_attacked_fixes, datetime.now(timezone.utc))
+    log(decision.why)
+    promote = decision.promote
+    if promote and (issues := open_regressions()):
+        log(f"not promoting {promote} while issues labelled '{REGRESSION_LABEL}' are open: "
+            + ", ".join(issues), level="WARN")
+        promote = None
+    if promote:
+        sha = run(["git", "rev-list", "-n", "1", promote], cwd=REPO_ROOT, check=True).stdout.strip()
+        log(f"handing {promote} ({sha[:10]}) to its own workflow to promote as {stable_tag(promote)}")
+        set_output("train_sha", sha)
+        set_output("train_tag", stable_tag(promote))
+    last = last_library_tag(tags)
+    main_sha = os.environ["GITHUB_SHA"]
+    moved = last is not None and firefox_at(main_sha) > firefox_at(last)
+    set_output("cut", "true" if promote or (moved and not already_cut(main_sha)) else "false")
     return 0
 
 

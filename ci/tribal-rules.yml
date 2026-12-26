@@ -1079,20 +1079,25 @@ rules:
   # Releases
   # -------------------------------------------------------------------------
 
-  - id: releases-ride-a-twice-monthly-train
-    title: A merge to main is tested, not released; releases ship on the 1st and 15th
-    check: manual   # ci/tests/test_release.py
+  - id: releases-follow-firefox-one-version-behind
+    title: A merge to main is tested, not released; the prerelease follows the newest Firefox and stable is one version behind
+    check: manual   # ci/tests/test_upstream_schedule.py, ci/tests/test_release.py
     evidence:
       - "issue #863: seven browser prereleases (v156.0.1-beta.32 to beta.38) shipped between 2026-09-28 and 2026-10-13, one per merge"
+      - "Firefox shipped a major version every two weeks from 154 (2026-08-18) to 162 (2026-12-08)"
+      - "mfsa2026-67 denies attacks with the words that others report them with, so the advisory's sentence is read, not only searched"
       - "PyPI and npm trusted publishing match the top-level workflow file, so publishing stays in release.yml rather than a reusable workflow"
     rationale: >-
-      Releasing every merge gave users a new browser every few days, and stable
-      releases waited on a maintainer remembering to tag one. The train
-      promotes the newest prerelease to stable and cuts the next one from main
-      twice a month, so a prerelease has had two weeks of use before it becomes
-      stable. Weekly was considered and rejected as too many updates for users
-      to manage. A fix that cannot wait is cut by dispatching release.yml on
-      main, and an open issue labelled `regression` holds the promotion.
+      Releasing every merge gave users a new browser every few days. A train on
+      the 1st and 15th replaced that, but its dates had nothing to do with
+      Firefox's. Now a prerelease becomes stable when Firefox moves to the next
+      major version, so it has usually had a whole version's time in use.
+      Because stable then lacks the newest security fixes, one that fixes a
+      hole used in attacks is promoted early. No prerelease becomes stable in
+      its first 48 hours: while we are behind Firefox, every new one would
+      otherwise be due at once. A fix that cannot wait is cut by dispatching
+      release.yml on main, and an open issue labelled `regression` holds the
+      promotion.
 
   - id: a-tested-tree-is-tested-once
     title: A push to main that lands a tree its pull request run passed, and a cut of a commit main's run passed, do not run the suites again

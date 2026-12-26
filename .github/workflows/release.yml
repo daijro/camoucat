@@ -3,12 +3,16 @@ name: Release
 # Every release of the browser, the Python package and the npm package, from one
 # workflow. Merges to main are tested by tests.yml and released by a train:
 #
-#   schedule       (train)       the 1st and 15th of each month: unless an
-#                  issue labelled `regression` is open, the newest prerelease's
-#                  stable tag is created at the commit it was cut from and this
-#                  workflow is dispatched on it (as a tag, below), so the
-#                  promotion runs that commit's own workflow and ci/. However
-#                  that ends, the `cut` job then dispatches this workflow on main.
+#   schedule       (train)       a few times a day. Stable follows Firefox one
+#                  version behind: once Firefox has moved to the next major
+#                  version, the prerelease of the one before becomes stable; one
+#                  that fixes a hole used in attacks does so early. Either only
+#                  after 48 hours as a prerelease, and with no issue labelled
+#                  `regression` open (ci/upstream_schedule.py). Its stable tag is
+#                  created at the commit it was cut from and this workflow is
+#                  dispatched on it (as a tag, below), so the promotion runs that
+#                  commit's own workflow and ci/. After that, and when main has
+#                  moved to a newer Firefox, `cut` dispatches this workflow on main.
 #   dispatch       (prerelease)  on main: the test pipeline runs, unless main's
 #                  own run already passed on that commit; once it has, a
 #                  browser prerelease is built when the browser's sources
@@ -20,7 +24,7 @@ name: Release
 #                  change to the npm index alone publishes nothing to PyPI. No
 #                  wrapper prerelease goes out while ci/driver-ref is set (a
 #                  stable tag fails then). Dispatched
-#                  by hand for a fix that cannot wait for the train.
+#                  by hand for a fix that cannot wait for the next Firefox.
 #   tag vX.Y.Z     (stable)      pushed, or dispatched on by the train, on a
 #                  main commit whose tests passed: the
 #                  browser prerelease built from that commit's sources becomes
@@ -56,7 +60,7 @@ name: Release
 
 on:
   schedule:
-    - cron: "0 6 1,15 * *"
+    - cron: "23 */6 * * *"
   workflow_dispatch:
   push:
     # vX.Y.Z only. Browser tags (v156.0.1-beta.33) and library tags are created
@@ -153,11 +157,13 @@ jobs:
       contents: read
       checks: read # check-promotable: the test gate on the tagged commit
       issues: read # the train: no open regression holds its promotion
+      actions: read # the train: whether main was cut before
     outputs:
       channel: ${{ steps.channel.outputs.channel }}
       sha: ${{ steps.target.outputs.sha }}
       train_sha: ${{ steps.target.outputs.train_sha }}
       train_tag: ${{ steps.target.outputs.train_tag }}
+      cut: ${{ steps.target.outputs.cut }}
       build_browser: ${{ steps.browser.outputs.build || 'false' }}
       browser_tag: ${{ steps.browser.outputs.tag || steps.paired.outputs.browser_tag }}
       digest: ${{ steps.browser.outputs.digest }}
@@ -531,11 +537,11 @@ jobs:
 
   # ---------------------------------------------------------------------------
   cut:
-    # The train's second half: once the promotion is handed off, however that
-    # ended, cut the next prerelease from main in a run of its own.
+    # After a promotion is handed off, however that ended, and whenever main has
+    # moved to a newer Firefox: cut the next prerelease from main in a run of its own.
     needs: [plan, hand-off]
     if: >-
-      !cancelled() && github.event_name == 'schedule'
+      !cancelled() && github.event_name == 'schedule' && needs.plan.outputs.cut == 'true'
     runs-on: ubuntu-24.04
     permissions:
       actions: write
