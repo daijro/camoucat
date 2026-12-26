@@ -86,6 +86,7 @@ def prefetch_from(context, name: str) -> None:
 
 
 def main() -> int:
+    from camoucat.addons import DefaultAddons
     from camoucat.sync_api import Camoucat
 
     origin = Listener(own_address())
@@ -93,14 +94,16 @@ def main() -> int:
     url = f"http://{origin.server_address[0]}:{origin.server_address[1]}/"
     server = f"http://127.0.0.1:{proxy.server_address[1]}"
     resolver_log = tempfile.TemporaryDirectory()
-    env = {**os.environ, "MOZ_LOG": "append,nsHostResolver:5", "MOZ_LOG_FILE": str(Path(resolver_log.name) / "resolver")}
+    env = {**os.environ, "MOZ_LOG": "append,sync,nsHostResolver:5", "MOZ_LOG_FILE": str(Path(resolver_log.name) / "resolver")}
     launch = dict(headless=True, os="linux", executable_path=str(resolve_binary()), i_know_what_im_doing=True, env=env)
 
-    with Camoucat(**launch) as browser:
+    # uBlock Origin turns prefetch off once it has started, whatever the proxy.
+    prefetching = dict(launch, exclude_addons=[DefaultAddons.UBO])
+    with Camoucat(**prefetching) as browser:
         # First: a proxied context turns prefetch off for the whole browser.
         prefetch_from(browser.new_context(), "direct-prefetch.test")
         prefetch_from(browser.new_context(proxy={"server": server}), "context-prefetch.test")
-    with Camoucat(**launch, proxy={"server": server}, geoip=False) as browser:
+    with Camoucat(**prefetching, proxy={"server": server}, geoip=False) as browser:
         prefetch_from(browser.new_context(), "launch-prefetch.test")
     resolved = "".join(path.read_text(errors="replace") for path in Path(resolver_log.name).iterdir())
     resolver_log.cleanup()
