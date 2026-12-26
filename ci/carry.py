@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import re
 import sys
 import urllib.request
 import zipfile
@@ -36,6 +37,8 @@ from ci.release import REPO_ROOT, repo_name
 API = "https://api.github.com"
 TREE_ARTIFACT = "tested-tree-"
 RESULTS_ARTIFACT = "results-"
+# The build job's evidence, named per attempt (older runs: without the suffix).
+BUILD_RESULTS = re.compile(r"results-build(-attempt\d+)?")
 
 
 @dataclass
@@ -70,7 +73,7 @@ def find(sha: str, tree: str, get: Callable[[str], object]) -> tuple[Optional[Ca
             continue
         if "camoucat-dist" not in artifacts:
             return None, f"run {wf['id']} of #{pr['number']} tested this tree, but its browser has expired"
-        return Carry(wf["id"], "results-build" in artifacts), f"run {wf['id']} of #{pr['number']} tested this tree"
+        return Carry(wf["id"], any(BUILD_RESULTS.fullmatch(a) for a in artifacts)), f"run {wf['id']} of #{pr['number']} tested this tree"
     return None, f"no passing run of #{pr['number']} tested this tree; main moved after it ran"
 
 
