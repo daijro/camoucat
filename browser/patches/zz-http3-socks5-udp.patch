@@ -2036,7 +2036,7 @@ index 62bdede38a..b13b1f63cd 100644
                                               nsresult aError);
    void SetRetryDifferentIPFamilyForHttp3(nsHttpConnectionInfo* ci,
 diff --git a/netwerk/protocol/http/nsHttpTransaction.cpp b/netwerk/protocol/http/nsHttpTransaction.cpp
-index 25e215ddff..6b7e46ed66 100644
+index 25e215ddff..d1e73abab5 100644
 --- a/netwerk/protocol/http/nsHttpTransaction.cpp
 +++ b/netwerk/protocol/http/nsHttpTransaction.cpp
 @@ -9,6 +9,7 @@
@@ -2047,21 +2047,22 @@ index 25e215ddff..6b7e46ed66 100644
  #include "HttpLog.h"
  #include "MockHttpAuth.h"
  #include "NSSErrorsService.h"
-@@ -2138,6 +2139,13 @@ nsresult nsHttpTransaction::Restart() {
+@@ -2138,6 +2139,14 @@ nsresult nsHttpTransaction::Restart() {
      }
    }
  
 +  // Camoucat: the first dispatch gave up this request's place in the token
 +  // bucket. It has to ask for another one, or it is held back until other
 +  // requests end: a burst whose QUIC a proxy refuses waited 30 seconds so.
-+  if (!mPassedRatePacing) {
++  // Without a proxy it waits, as in Firefox.
++  if (!mPassedRatePacing && mConnInfo->UsingProxy()) {
 +    mSubmittedRatePacing = false;
 +  }
 +
    // Reset mDoNotRemoveAltSvc for the next try.
    mDoNotRemoveAltSvc = false;
    mResumptionAttempted = false;
-@@ -3925,6 +3933,11 @@ void nsHttpTransaction::MaybeCancelFallbackTimer() {
+@@ -3925,6 +3934,11 @@ void nsHttpTransaction::MaybeCancelFallbackTimer() {
      mHttp3TunnelFallbackTimer->Cancel();
      mHttp3TunnelFallbackTimer = nullptr;
    }
@@ -2073,7 +2074,7 @@ index 25e215ddff..6b7e46ed66 100644
  }
  
  void nsHttpTransaction::OnBackupConnectionReady(bool aTriggeredByHTTPSRR) {
-@@ -3941,6 +3954,18 @@ void nsHttpTransaction::OnBackupConnectionReady(bool aTriggeredByHTTPSRR) {
+@@ -3941,6 +3955,18 @@ void nsHttpTransaction::OnBackupConnectionReady(bool aTriggeredByHTTPSRR) {
      return;
    }
  
@@ -2092,7 +2093,7 @@ index 25e215ddff..6b7e46ed66 100644
    if (mConnection) {
      if (mConnection->Version() != HttpVersion::v3_0) {
        LOG(("Already have non-HTTP/3 conn:%p", mConnection.get()));
-@@ -3994,15 +4019,82 @@ static void CreateBackupConnection(
+@@ -3994,15 +4020,82 @@ static void CreateBackupConnection(
      trans->SetParallelSpeculativeConnectLimit(limit);
      trans->SetIgnoreIdle(true);
    }
@@ -2175,7 +2176,7 @@ index 25e215ddff..6b7e46ed66 100644
  
    if (mConnInfo->IsHttp3ProxyConnection()) {
      mBackupConnInfo = mConnInfo->CreateConnectUDPFallbackConnInfo();
-@@ -4063,6 +4155,11 @@ void nsHttpTransaction::OnFastFallbackTimer() {
+@@ -4063,6 +4156,11 @@ void nsHttpTransaction::OnFastFallbackTimer() {
         mConnected));
  
    mFastFallbackTimer = nullptr;
@@ -2187,7 +2188,7 @@ index 25e215ddff..6b7e46ed66 100644
  
    MOZ_ASSERT(mHTTPSSVCRecord && mOrigConnInfo);
    if (!mHTTPSSVCRecord || !mOrigConnInfo) {
-@@ -4149,6 +4246,9 @@ nsHttpTransaction::Notify(nsITimer* aTimer) {
+@@ -4149,6 +4247,9 @@ nsHttpTransaction::Notify(nsITimer* aTimer) {
      OnHttp3BackupTimer();
    } else if (aTimer == mHttp3TunnelFallbackTimer) {
      OnHttp3TunnelFallbackTimer();
