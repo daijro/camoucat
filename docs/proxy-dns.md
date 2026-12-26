@@ -229,7 +229,13 @@ association is the one WebRTC uses (`mozilla::net::Socks5UdpAssociation`).
 - **A proxy without UDP is a network without UDP.** If the proxy refuses the
   association, the connection's datagrams are dropped silently. Firefox then
   does what it does on a network that blocks UDP: the TCP connection it races
-  wins, and HTTP/3 is not tried again for that origin for a while.
+  wins, and HTTP/3 is not tried again for that origin for a while. TCP starts
+  at the timers' next look after the refusal, 100 ms later at most.
+- **A proxy that does not answer holds TCP back for less than two seconds.**
+  The timers wait 1.8 seconds for a relay (`HttpConnectionUDP::RelayWait`) and
+  then start TCP; a relay granted later can still win the request. After 5
+  silent seconds the proxy is taken to have refused. WebRTC's associations
+  have no such limit: nothing else is waiting for them.
 - **An association lost in use ends its connection.** When the control
   connection closes under a relay that was carrying datagrams, the QUIC
   connection is reset as it is when its socket fails, and its requests are
@@ -258,6 +264,19 @@ association is the one WebRTC uses (`mozilla::net::Socks5UdpAssociation`).
   neqo as coming from the placeholder. That address is IPv4, so neqo sizes
   its datagrams for an IPv4 peer, and no other address family is tried.
 - **SOCKS5 only.** SOCKS4 and HTTP proxies carry no UDP, and are sent none.
+
+## One connection for several hosts
+
+Firefox sends a request over an HTTP/2 or HTTP/3 connection it already has to
+another host, when both names have an address in common (or the server names
+the host in an ORIGIN frame) and the certificate covers both. What it compares
+says nothing about the proxy. With a bypass list one context has connections
+of both kinds, so a proxied host could have joined a bypassed host's direct
+connection, and shown its server this machine's address. A request now joins
+only a connection that uses the same proxy, or no proxy as it does
+(`nsHttpConnectionInfo::SameProxy`).
+`browser/tests/playwright/patches/proxy-bypass-coalescing.py` checks both ways
+Firefox finds such a connection.
 
 ## What the proxy must do
 

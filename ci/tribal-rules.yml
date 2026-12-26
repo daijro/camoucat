@@ -1216,7 +1216,7 @@ rules:
 
   - id: http3-is-raced-on-the-exits-clock
     title: Behind a SOCKS5 relay, the timers that start TCP beside QUIC wait for what the proxy cost
-    check: manual   # browser/tests/playwright/patches/http3-https-record-socks5.py
+    check: manual   # browser/tests/playwright/patches/http3-https-record-socks5.py, http3-socks5-no-relay.py
     evidence:
       - "nsHttpTransaction.cpp: TCP is started 50 ms after an HTTPS record (network.dns.httpssvc.http3_fast_fallback_timeout) or 100 ms after an Alt-Svc route (network.http.http3.backup_timer_delay)"
       - "the first QUIC datagram leaves after the UDP ASSOCIATE, two or three round trips to the proxy, so behind a proxy 50 ms away both timers ran out before QUIC had sent anything"
@@ -1226,7 +1226,8 @@ rules:
       relay they also wait for the relay's setup and a round trip to the proxy.
       Do not turn them off behind a proxy, and do not lengthen them by a
       constant: an origin with no working QUIC must still be reached over TCP,
-      no later than the proxy makes it.
+      no later than the proxy makes it. A proxy that never answers for the relay
+      gets 1.8 seconds, so that a request is on TCP within two.
 
   - id: socks5-proxy-resolves-unless-doh-is-asked-for
     title: A SOCKS5 proxy resolves the names by default; proxy_dns='doh' is a launch's choice

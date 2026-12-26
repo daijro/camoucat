@@ -212,7 +212,7 @@ diff --git a/dom/media/webrtc/transport/WebrtcUdpAssociation.cpp b/netwerk/base/
 similarity index 72%
 rename from dom/media/webrtc/transport/WebrtcUdpAssociation.cpp
 rename to netwerk/base/Socks5UdpAssociation.cpp
-index 4f6fb48fdb..9803c67c94 100644
+index 4f6fb48fdb..a4ec1ca05a 100644
 --- a/dom/media/webrtc/transport/WebrtcUdpAssociation.cpp
 +++ b/netwerk/base/Socks5UdpAssociation.cpp
 @@ -2,14 +2,9 @@
@@ -231,7 +231,7 @@ index 4f6fb48fdb..9803c67c94 100644
  #include "nsISocketTransport.h"
  #include "nsISocketTransportService.h"
  #include "nsNetCID.h"
-@@ -18,76 +13,31 @@
+@@ -18,76 +13,33 @@
  
  namespace mozilla::net {
  
@@ -247,9 +247,11 @@ index 4f6fb48fdb..9803c67c94 100644
 -WebrtcUdpAssociation::WebrtcUdpAssociation(
 -    WebrtcUdpAssociationOwner* aOwner,
 -    const std::shared_ptr<NrSocketProxyConfig>& aConfig)
-+Socks5UdpAssociation::Socks5UdpAssociation(Socks5UdpAssociationOwner* aOwner)
++Socks5UdpAssociation::Socks5UdpAssociation(Socks5UdpAssociationOwner* aOwner,
++                                           uint32_t aAnswerSeconds)
      : mOwner(aOwner),
 -      mConfig(aConfig),
++      mAnswerSeconds(aAnswerSeconds),
        mSocketThread(do_GetService(NS_SOCKETTRANSPORTSERVICE_CONTRACTID)) {}
  
 -WebrtcUdpAssociation::~WebrtcUdpAssociation() = default;
@@ -320,13 +322,14 @@ index 4f6fb48fdb..9803c67c94 100644
      return Fail("the proxy is not SOCKS5");
    }
    if (aUsername.Length() > 255 || aPassword.Length() > 255) {
-@@ -127,16 +77,19 @@ void WebrtcUdpAssociation::OnProxy(const nsCString& aType,
+@@ -127,16 +79,20 @@ void WebrtcUdpAssociation::OnProxy(const nsCString& aType,
    mStep = Step::Greeting;
    Send(mUsername.IsEmpty() ? nsTArray<uint8_t>{5, 1, 0}
                             : nsTArray<uint8_t>{5, 2, 0, 2});
-+  // A proxy that takes the connection and never answers carries no UDP: what
-+  // waits for the relay is told so after this many seconds.
-+  mTransport->SetTimeout(nsISocketTransport::TIMEOUT_READ_WRITE, 5);
++  if (mAnswerSeconds) {
++    mTransport->SetTimeout(nsISocketTransport::TIMEOUT_READ_WRITE,
++                           mAnswerSeconds);
++  }
    mIn->AsyncWait(this, 0, 0, mSocketThread);
  }
  
@@ -342,7 +345,7 @@ index 4f6fb48fdb..9803c67c94 100644
    if (mStep == Step::Done) {
      return NS_OK;
    }
-@@ -158,7 +111,7 @@ WebrtcUdpAssociation::OnOutputStreamReady(nsIAsyncOutputStream* aStream) {
+@@ -158,7 +114,7 @@ WebrtcUdpAssociation::OnOutputStreamReady(nsIAsyncOutputStream* aStream) {
  }
  
  NS_IMETHODIMP
@@ -351,7 +354,7 @@ index 4f6fb48fdb..9803c67c94 100644
    if (mStep == Step::Done) {
      return NS_OK;
    }
-@@ -185,7 +138,7 @@ WebrtcUdpAssociation::OnInputStreamReady(nsIAsyncInputStream* aStream) {
+@@ -185,7 +141,7 @@ WebrtcUdpAssociation::OnInputStreamReady(nsIAsyncInputStream* aStream) {
    return NS_OK;
  }
  
@@ -360,7 +363,7 @@ index 4f6fb48fdb..9803c67c94 100644
    while (true) {
      switch (mStep) {
        case Step::Greeting: {
-@@ -248,7 +201,7 @@ void WebrtcUdpAssociation::Parse() {
+@@ -248,7 +204,7 @@ void WebrtcUdpAssociation::Parse() {
            return;
          }
          if (mInBuf[0] != 5 || mInBuf[1] != 0) {
@@ -369,18 +372,21 @@ index 4f6fb48fdb..9803c67c94 100644
                          this, mInBuf[1]);
            return Fail("the proxy refused UDP ASSOCIATE");
          }
-@@ -286,6 +239,10 @@ void WebrtcUdpAssociation::Parse() {
+@@ -286,7 +242,13 @@ void WebrtcUdpAssociation::Parse() {
            relay.inet.port = port;
          }
          mInBuf.Clear();
 +        mRoundTrip = TimeStamp::Now() - mAsked;
          mStep = Step::Associated;
-+        // The control connection is silent from here on.
-+        mTransport->SetTimeout(nsISocketTransport::TIMEOUT_READ_WRITE,
-+                               UINT32_MAX);
++        if (mAnswerSeconds) {
++          // The control connection is silent from here on.
++          mTransport->SetTimeout(nsISocketTransport::TIMEOUT_READ_WRITE,
++                                 UINT32_MAX);
++        }
          mOwner->OnRelayReady(relay);
          return;
-@@ -296,21 +253,22 @@ void WebrtcUdpAssociation::Parse() {
+       }
+@@ -296,21 +258,22 @@ void WebrtcUdpAssociation::Parse() {
      }
      // UDP ASSOCIATE, from a sending address the client does not know yet.
      mStep = Step::Reply;
@@ -409,10 +415,10 @@ index 4f6fb48fdb..9803c67c94 100644
    mStep = Step::Done;
 diff --git a/netwerk/base/Socks5UdpAssociation.h b/netwerk/base/Socks5UdpAssociation.h
 new file mode 100644
-index 0000000000..de6fda9c50
+index 0000000000..b57ee15c08
 --- /dev/null
 +++ b/netwerk/base/Socks5UdpAssociation.h
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,87 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this file,
 + * You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -459,8 +465,11 @@ index 0000000000..de6fda9c50
 +  NS_DECL_NSIINPUTSTREAMCALLBACK
 +  NS_DECL_NSIOUTPUTSTREAMCALLBACK
 +
-+  // aOwner must call Close() before it goes away.
-+  explicit Socks5UdpAssociation(Socks5UdpAssociationOwner* aOwner);
++  // aOwner must call Close() before it goes away. A proxy that goes silent for
++  // aAnswerSeconds before it has granted the relay is taken to refuse it; with
++  // 0 it is waited for.
++  explicit Socks5UdpAssociation(Socks5UdpAssociationOwner* aOwner,
++                                uint32_t aAnswerSeconds = 0);
 +  // On the socket thread, once, with the proxy the owner's traffic uses
 +  // (nsIProxyInfo's type, host, port and credentials).
 +  void Connect(const nsACString& aType, const nsACString& aHost, int32_t aPort,
@@ -480,6 +489,7 @@ index 0000000000..de6fda9c50
 +  enum class Step { Proxy, Greeting, Auth, Reply, Associated, Done };
 +  Step mStep = Step::Proxy;
 +  Socks5UdpAssociationOwner* mOwner;
++  const uint32_t mAnswerSeconds;
 +  nsCString mUsername;
 +  nsCString mPassword;
 +  nsCOMPtr<nsIEventTarget> mSocketThread;
@@ -517,10 +527,10 @@ index dde0f0da60..228fe2baea 100644
      "SuspendableChannelWrapper.cpp",
      "ThrottleQueue.cpp",
 diff --git a/netwerk/base/nsProxyInfo.cpp b/netwerk/base/nsProxyInfo.cpp
-index 8d79d80395..08f69a8ba5 100644
+index 8d79d80395..4e55f86788 100644
 --- a/netwerk/base/nsProxyInfo.cpp
 +++ b/netwerk/base/nsProxyInfo.cpp
-@@ -181,8 +181,21 @@ bool nsProxyInfo::IsSOCKS() {
+@@ -181,8 +181,36 @@ bool nsProxyInfo::IsSOCKS() {
           mType == kProxyType_SOCKS5;
  }
  
@@ -533,6 +543,21 @@ index 8d79d80395..08f69a8ba5 100644
 +         (IsSOCKS5() && !(mFlags & TRANSPARENT_PROXY_RESOLVES_HOST));
 +}
 +
++bool nsProxyInfo::SameProxy(nsProxyInfo* aOther) {
++  if (IsDirect() || aOther->IsDirect()) {
++    return IsDirect() && aOther->IsDirect();
++  }
++  // mType points at one of the constants above.
++  return mType == aOther->mType && mHost == aOther->mHost &&
++         mPort == aOther->mPort && mUsername == aOther->mUsername &&
++         mPassword == aOther->mPassword &&
++         mProxyAuthorizationHeader == aOther->mProxyAuthorizationHeader &&
++         mConnectionIsolationKey == aOther->mConnectionIsolationKey &&
++         mMasqueTemplate == aOther->mMasqueTemplate &&
++         (mFlags & TRANSPARENT_PROXY_RESOLVES_HOST) ==
++             (aOther->mFlags & TRANSPARENT_PROXY_RESOLVES_HOST);
++}
++
  bool nsProxyInfo::IsHttp3Proxy() { return mType == kProxyType_MASQUE; }
  
 +bool nsProxyInfo::CarriesHttp3() {
@@ -543,10 +568,10 @@ index 8d79d80395..08f69a8ba5 100644
  void nsProxyInfo::SerializeProxyInfo(nsProxyInfo* aProxyInfo,
                                       nsTArray<ProxyInfoCloneArgs>& aResult) {
 diff --git a/netwerk/base/nsProxyInfo.h b/netwerk/base/nsProxyInfo.h
-index 70621a068d..ebf92ef54d 100644
+index 70621a068d..0fd5a7be8c 100644
 --- a/netwerk/base/nsProxyInfo.h
 +++ b/netwerk/base/nsProxyInfo.h
-@@ -52,7 +52,17 @@ class nsProxyInfo final : public nsIProxyInfo {
+@@ -52,7 +52,19 @@ class nsProxyInfo final : public nsIProxyInfo {
    bool IsHTTP();
    bool IsHTTPS();
    bool IsSOCKS();
@@ -557,6 +582,8 @@ index 70621a068d..ebf92ef54d 100644
 +  // what a server can see of the connection (early data, coalescing) is
 +  // decided as it is with no proxy.
 +  bool ConnectsAsDirect();
++  // Camoucat: both are no proxy, or the same proxy, asked in the same way.
++  bool SameProxy(nsProxyInfo* aOther);
    bool IsHttp3Proxy();
 +  // Camoucat: HTTP/3 can reach the origin: with no proxy, through a SOCKS5
 +  // relay (given addresses or names), or through a MASQUE proxy.
@@ -1286,10 +1313,17 @@ index 0fbd16c901..e00e6e998e 100644
    // connect-udp.
    return !mUpgradeProtocolCallback && allowedProxyInfo &&
 diff --git a/netwerk/protocol/http/HttpConnectionUDP.cpp b/netwerk/protocol/http/HttpConnectionUDP.cpp
-index 4f5fdb9b87..04aaaeb2a0 100644
+index 4f5fdb9b87..afb848e395 100644
 --- a/netwerk/protocol/http/HttpConnectionUDP.cpp
 +++ b/netwerk/protocol/http/HttpConnectionUDP.cpp
-@@ -20,6 +20,7 @@
+@@ -15,11 +15,14 @@
+ #define TLS_EARLY_DATA_AVAILABLE_BUT_NOT_USED 1
+ #define TLS_EARLY_DATA_AVAILABLE_AND_USED 2
+ 
++#include <algorithm>
++
+ #include "ASpdySession.h"
+ #include "ConnectionHandle.h"
  #include "Http3Session.h"
  #include "HttpConnectionUDP.h"
  #include "mozilla/StaticPrefs_network.h"
@@ -1297,7 +1331,7 @@ index 4f5fdb9b87..04aaaeb2a0 100644
  #include "mozilla/glean/NetwerkMetrics.h"
  #include "nsComponentManagerUtils.h"
  #include "nsHttpConnectionMgr.h"
-@@ -196,6 +197,10 @@ HttpConnectionUDP::~HttpConnectionUDP() {
+@@ -196,6 +199,10 @@ HttpConnectionUDP::~HttpConnectionUDP() {
      mForceSendTimer = nullptr;
    }
  
@@ -1308,7 +1342,7 @@ index 4f5fdb9b87..04aaaeb2a0 100644
    MOZ_ASSERT(mQueuedHttpConnectTransaction.IsEmpty(),
               "Should not have any queued transactions");
    MOZ_ASSERT(mQueuedConnectUdpTransaction.IsEmpty(),
-@@ -245,6 +250,26 @@ nsresult HttpConnectionUDP::Init(nsHttpConnectionInfo* info,
+@@ -245,6 +252,26 @@ nsresult HttpConnectionUDP::Init(nsHttpConnectionInfo* info,
      return mErrorBeforeConnect;
    }
  
@@ -1335,7 +1369,7 @@ index 4f5fdb9b87..04aaaeb2a0 100644
    nsCOMPtr<nsIDNSAddrRecord> dnsAddrRecord = do_QueryInterface(dnsRecord);
    if (!dnsAddrRecord) {
      return NS_ERROR_FAILURE;
-@@ -259,7 +284,7 @@ nsresult HttpConnectionUDP::Init(nsHttpConnectionInfo* info,
+@@ -259,7 +286,7 @@ nsresult HttpConnectionUDP::Init(nsHttpConnectionInfo* info,
            : (!mConnInfo->GetRoutedHost().IsEmpty() ? mConnInfo->RoutedPort()
                                                     : mConnInfo->OriginPort());
  
@@ -1344,7 +1378,7 @@ index 4f5fdb9b87..04aaaeb2a0 100644
    if (NS_FAILED(rv)) {
      return rv;
    }
-@@ -299,6 +324,113 @@ nsresult HttpConnectionUDP::InitWithSocket(nsHttpConnectionInfo* info,
+@@ -299,6 +326,115 @@ nsresult HttpConnectionUDP::InitWithSocket(nsHttpConnectionInfo* info,
    return InitCommon(aSocket, aPeerAddr, callbacks, caps, true);
  }
  
@@ -1387,9 +1421,9 @@ index 4f5fdb9b87..04aaaeb2a0 100644
 +  if (mHttp3Session->IsClosing()) {
 +    // Closed before it could send: all it has to say is that it closed, to a
 +    // peer that never heard of it. With no proxy the peer has its first
-+    // flight by then.
-+    mHttp3Session->Socks5Failed();
-+    return;
++    // flight by then. It still has to run, to nobody, until it is closed:
++    // until then it holds its association open.
++    return OnRelayFailed();
 +  }
 +  NetAddr peer;
 +  mPeerAddr->GetNetAddr(&peer);
@@ -1423,7 +1457,9 @@ index 4f5fdb9b87..04aaaeb2a0 100644
 +
 +Maybe<TimeDuration> HttpConnectionUDP::RelayLag(uint32_t aRoundTrips) const {
 +  if (mRelayPending) {
-+    return Some(TimeDuration::Forever());
++    return TimeStamp::Now() - mRelayAsked < RelayWait()
++               ? Some(TimeDuration::Forever())
++               : Nothing();
 +  }
 +  return mRelayReady ? Some(mRelaySetup +
 +                            mSocks5->RoundTrip().MultDouble(aRoundTrips))
@@ -1431,10 +1467,10 @@ index 4f5fdb9b87..04aaaeb2a0 100644
 +}
 +
 +TimeDuration HttpConnectionUDP::RelayLost() const {
-+  if (mRelayPending) {
-+    return TimeStamp::Now() - mRelayAsked;
-+  }
-+  return mSocks5 ? RelayLag(1).valueOr(TimeDuration()) : TimeDuration();
++  const TimeDuration lost = mRelayPending
++                                ? TimeStamp::Now() - mRelayAsked
++                                : RelayLag(1).valueOr(TimeDuration());
++  return std::min(lost, RelayWait());
 +}
 +
 +void HttpConnectionUDP::OnRelayFailed() {
@@ -1458,29 +1494,29 @@ index 4f5fdb9b87..04aaaeb2a0 100644
  nsresult HttpConnectionUDP::InitCommon(nsIUDPSocket* aSocket,
                                         const NetAddr& aPeerAddr,
                                         nsIInterfaceRequestor* callbacks,
-@@ -314,32 +446,12 @@ nsresult HttpConnectionUDP::InitCommon(nsIUDPSocket* aSocket,
+@@ -314,32 +450,12 @@ nsresult HttpConnectionUDP::InitCommon(nsIUDPSocket* aSocket,
      mSocket->MarkAsTRRServiceChannel();
    }
  
 -  NetAddr local;
 -  local.raw.family = aPeerAddr.raw.family;
 -  nsresult rv = mSocket->InitWithAddress(&local, nullptr, false, 1);
--  if (NS_FAILED(rv)) {
--    mSocket = nullptr;
--    return rv;
--  }
--
--  rv = mSocket->SetRecvBufferSize(
--      StaticPrefs::network_http_http3_recvBufferSize());
 +  nsresult rv = BindSocket(mSocket, aPeerAddr.raw.family);
    if (NS_FAILED(rv)) {
--    LOG(("HttpConnectionUDP::InitCommon SetRecvBufferSize failed %d [this=%p]",
--         static_cast<uint32_t>(rv), this));
--    mSocket->Close();
      mSocket = nullptr;
      return rv;
    }
  
+-  rv = mSocket->SetRecvBufferSize(
+-      StaticPrefs::network_http_http3_recvBufferSize());
+-  if (NS_FAILED(rv)) {
+-    LOG(("HttpConnectionUDP::InitCommon SetRecvBufferSize failed %d [this=%p]",
+-         static_cast<uint32_t>(rv), this));
+-    mSocket->Close();
+-    mSocket = nullptr;
+-    return rv;
+-  }
+-
 -  if (aPeerAddr.raw.family == AF_INET) {
 -    rv = mSocket->SetDontFragment(true);
 -    if (NS_FAILED(rv)) {
@@ -1492,7 +1528,7 @@ index 4f5fdb9b87..04aaaeb2a0 100644
    // get the resulting socket address.
    rv = mSocket->GetLocalAddr(getter_AddRefs(mSelfAddr));
    if (NS_FAILED(rv)) {
-@@ -389,6 +501,15 @@ nsresult HttpConnectionUDP::InitCommon(nsIUDPSocket* aSocket,
+@@ -389,6 +505,16 @@ nsresult HttpConnectionUDP::InitCommon(nsIUDPSocket* aSocket,
    mIsInTunnel = isInTunnel;
    if (mIsInTunnel) {
      mHttp3Session->SetIsInTunnel();
@@ -1504,11 +1540,12 @@ index 4f5fdb9b87..04aaaeb2a0 100644
 +      mHttp3Session = nullptr;
 +      return rv;
 +    }
-+    mSocks5 = new Socks5UdpAssociation(this);
++    // Requests are on TCP by then (RelayWait).
++    mSocks5 = new Socks5UdpAssociation(this, 5);
    }
  
    ChangeConnectionState(ConnectionState::INITED);
-@@ -403,6 +524,14 @@ nsresult HttpConnectionUDP::InitCommon(nsIUDPSocket* aSocket,
+@@ -403,6 +529,14 @@ nsresult HttpConnectionUDP::InitCommon(nsIUDPSocket* aSocket,
      return rv;
    }
  
@@ -1523,7 +1560,7 @@ index 4f5fdb9b87..04aaaeb2a0 100644
    return NS_OK;
  }
  
-@@ -416,7 +545,7 @@ nsresult HttpConnectionUDP::Activate(nsAHttpTransaction* trans, uint32_t caps,
+@@ -416,7 +550,7 @@ nsresult HttpConnectionUDP::Activate(nsAHttpTransaction* trans, uint32_t caps,
    nsHttpTransaction* hTrans = trans->QueryHttpTransaction();
    nsHttpConnectionInfo* transCI = trans->ConnectionInfo();
    NetAddr peerAddr;
@@ -1532,7 +1569,7 @@ index 4f5fdb9b87..04aaaeb2a0 100644
        NS_SUCCEEDED(GetPeerAddr(&peerAddr))) {
      // set the targetIpAddressSpace in the transaction object, this might be
      // needed by the channel for determining the kind of LNA permissions and/or
-@@ -697,6 +826,13 @@ void HttpConnectionUDP::Close(nsresult reason, bool aIsShutdown) {
+@@ -697,6 +831,13 @@ void HttpConnectionUDP::Close(nsresult reason, bool aIsShutdown) {
    if (socket) {
      socket->Close();
    }
@@ -1546,7 +1583,7 @@ index 4f5fdb9b87..04aaaeb2a0 100644
    if (mHttp3Session) {
      mHttp3Session->SetCleanShutdown(true);
      mHttp3Session->Close(reason);
-@@ -1265,6 +1401,10 @@ NS_IMETHODIMP HttpConnectionUDP::OnPacketReceived(nsIUDPSocket* aSocket) {
+@@ -1265,6 +1406,10 @@ NS_IMETHODIMP HttpConnectionUDP::OnPacketReceived(nsIUDPSocket* aSocket) {
  
  NS_IMETHODIMP HttpConnectionUDP::OnStopListening(nsIUDPSocket* aSocket,
                                                   nsresult aStatus) {
@@ -1557,7 +1594,7 @@ index 4f5fdb9b87..04aaaeb2a0 100644
    // At this point, the UDP socket has already been closed. Set aIsShutdown to
    // true to ensure that mHttp3Session is also closed.
    CloseTransaction(mHttp3Session, aStatus, true);
-@@ -1279,6 +1419,11 @@ nsresult HttpConnectionUDP::GetSelfAddr(NetAddr* addr) {
+@@ -1279,6 +1424,11 @@ nsresult HttpConnectionUDP::GetSelfAddr(NetAddr* addr) {
  }
  
  nsresult HttpConnectionUDP::GetPeerAddr(NetAddr* addr) {
@@ -1570,7 +1607,7 @@ index 4f5fdb9b87..04aaaeb2a0 100644
      return mPeerAddr->GetNetAddr(addr);
    }
 diff --git a/netwerk/protocol/http/HttpConnectionUDP.h b/netwerk/protocol/http/HttpConnectionUDP.h
-index b401912ab9..7f614e8f41 100644
+index b401912ab9..6f9171a53c 100644
 --- a/netwerk/protocol/http/HttpConnectionUDP.h
 +++ b/netwerk/protocol/http/HttpConnectionUDP.h
 @@ -11,6 +11,7 @@
@@ -1591,7 +1628,7 @@ index b401912ab9..7f614e8f41 100644
   private:
    virtual ~HttpConnectionUDP();
  
-@@ -59,6 +61,20 @@ class HttpConnectionUDP final : public HttpConnectionBase,
+@@ -59,6 +61,26 @@ class HttpConnectionUDP final : public HttpConnectionBase,
  
    HttpConnectionUDP();
  
@@ -1600,19 +1637,25 @@ index b401912ab9..7f614e8f41 100644
 +  // Camoucat: how much later than a connection with no proxy this one could
 +  // hear from its peer after aRoundTrips exchanges with it: the time its
 +  // relay took to set up, and that many round trips to the proxy. Forever
-+  // while the relay is being set up, Nothing with no relay. The timers that
-+  // give up on HTTP/3 wait this much longer
-+  // (nsHttpTransaction::FallbackWaitsForRelay).
++  // while the relay is being set up, Nothing with no relay, or with one the
++  // proxy has not answered for in RelayWait(). The timers that give up on
++  // HTTP/3 wait this much longer (nsHttpTransaction::FallbackWaitsForRelay).
 +  Maybe<TimeDuration> RelayLag(uint32_t aRoundTrips) const;
 +  // Camoucat: RelayLag(1), or while the relay is being set up the time that
 +  // has taken so far: what the clock of a Firefox at the proxy's exit is
-+  // behind by (HappyEyeballsConnectionAttempt::RelayLag).
++  // behind by (HappyEyeballsConnectionAttempt::RelayLag). RelayWait() at most.
 +  TimeDuration RelayLost() const;
++  // Camoucat: the longest TCP is held back for a relay. A proxy that says
++  // nothing to a UDP ASSOCIATE, or relays nothing, then costs a request less
++  // than two seconds: the timers that ask look every 100 ms at most.
++  static TimeDuration RelayWait() {
++    return TimeDuration::FromMilliseconds(1800);
++  }
 +
    [[nodiscard]] nsresult Init(nsHttpConnectionInfo* info,
                                nsIDNSRecord* dnsRecord, nsresult status,
                                nsIInterfaceRequestor* callbacks, uint32_t caps);
-@@ -118,6 +134,7 @@ class HttpConnectionUDP final : public HttpConnectionBase,
+@@ -118,6 +140,7 @@ class HttpConnectionUDP final : public HttpConnectionBase,
    nsresult InitCommon(nsIUDPSocket* aSocket, const NetAddr& aPeerAddr,
                        nsIInterfaceRequestor* callbacks, uint32_t caps,
                        bool isInTunnel);
@@ -1620,7 +1663,7 @@ index b401912ab9..7f614e8f41 100644
    [[nodiscard]] nsresult OnTransactionDone(nsresult reason);
    nsresult RecvData();
    nsresult SendData();
-@@ -146,6 +163,15 @@ class HttpConnectionUDP final : public HttpConnectionBase,
+@@ -146,6 +169,15 @@ class HttpConnectionUDP final : public HttpConnectionBase,
  
    PRIntervalTime mLastRequestBytesSentTime = 0;
    nsCOMPtr<nsIUDPSocket> mSocket;
@@ -1637,7 +1680,7 @@ index b401912ab9..7f614e8f41 100644
    nsCOMPtr<nsINetAddr> mSelfAddr;
    nsCOMPtr<nsINetAddr> mPeerAddr;
 diff --git a/netwerk/protocol/http/TRRServiceChannel.cpp b/netwerk/protocol/http/TRRServiceChannel.cpp
-index 65b15c0..402c177 100644
+index 65b15c0abc..402c1771ce 100644
 --- a/netwerk/protocol/http/TRRServiceChannel.cpp
 +++ b/netwerk/protocol/http/TRRServiceChannel.cpp
 @@ -410,7 +410,12 @@ nsresult TRRServiceChannel::BeginConnect() {
@@ -1865,10 +1908,10 @@ index 33d5659b50..add5762755 100644
        StaticPrefs::network_lna_defer_https_check()) {
      NetAddr peerAddr;
 diff --git a/netwerk/protocol/http/nsHttpConnectionInfo.cpp b/netwerk/protocol/http/nsHttpConnectionInfo.cpp
-index cf3ccd7190..4ecf6a989a 100644
+index cf3ccd7190..877fc0a6a4 100644
 --- a/netwerk/protocol/http/nsHttpConnectionInfo.cpp
 +++ b/netwerk/protocol/http/nsHttpConnectionInfo.cpp
-@@ -693,6 +693,14 @@ bool nsHttpConnectionInfo::UsingProxy() const {
+@@ -693,6 +693,21 @@ bool nsHttpConnectionInfo::UsingProxy() const {
    return !mProxyInfo->IsDirect();
  }
  
@@ -1880,14 +1923,21 @@ index cf3ccd7190..4ecf6a989a 100644
 +  return !mProxyInfo || mProxyInfo->ConnectsAsDirect();
 +}
 +
++bool nsHttpConnectionInfo::SameProxy(const nsHttpConnectionInfo* aOther) const {
++  if (!UsingProxy() || !aOther->UsingProxy()) {
++    return UsingProxy() == aOther->UsingProxy();
++  }
++  return mProxyInfo->SameProxy(aOther->mProxyInfo);
++}
++
  bool nsHttpConnectionInfo::HostIsLocalIPLiteral() const {
    NetAddr netAddr;
    // If the host/proxy host is not an IP address literal, return false.
 diff --git a/netwerk/protocol/http/nsHttpConnectionInfo.h b/netwerk/protocol/http/nsHttpConnectionInfo.h
-index 2c272acae9..3d26d23c7f 100644
+index 2c272acae9..77ac82c3d4 100644
 --- a/netwerk/protocol/http/nsHttpConnectionInfo.h
 +++ b/netwerk/protocol/http/nsHttpConnectionInfo.h
-@@ -253,6 +253,13 @@ class nsHttpConnectionInfo final : public ARefBase {
+@@ -253,6 +253,16 @@ class nsHttpConnectionInfo final : public ARefBase {
    // Returns true for any kind of proxy (http, socks, https, etc..)
    bool UsingProxy() const;
  
@@ -1898,14 +1948,33 @@ index 2c272acae9..3d26d23c7f 100644
 +  // Camoucat: see nsProxyInfo::ConnectsAsDirect().
 +  bool ConnectsAsDirect() const;
 +
++  // Camoucat: see nsProxyInfo::SameProxy().
++  bool SameProxy(const nsHttpConnectionInfo* aOther) const;
++
    // Returns true when proxying over HTTP or HTTPS
    bool UsingHttpProxy() const { return mUsingHttpProxy || mUsingHttpsProxy; }
  
 diff --git a/netwerk/protocol/http/nsHttpConnectionMgr.cpp b/netwerk/protocol/http/nsHttpConnectionMgr.cpp
-index 12f9f87ce6..069f07d059 100644
+index 12f9f87ce6..9e64269123 100644
 --- a/netwerk/protocol/http/nsHttpConnectionMgr.cpp
 +++ b/netwerk/protocol/http/nsHttpConnectionMgr.cpp
-@@ -4201,6 +4201,42 @@ void nsHttpConnectionMgr::CheckTransInPendingQueue(nsHttpTransaction* aTrans) {
+@@ -810,6 +810,15 @@ HttpConnectionBase* nsHttpConnectionMgr::FindCoalescableConnectionByHashKey(
+       continue;
+     }
+ 
++    // Camoucat: the keys say nothing of the proxy, and a proxy's bypass list
++    // puts direct and proxied connections in one context. A request that is
++    // to leave through the proxy must not join one that left without it: the
++    // server would see this machine's address.
++    if (!ci->SameProxy(potentialMatch->ConnectionInfo())) {
++      j++;
++      continue;
++    }
++
+     // Check this is a match and not a hash collision.
+     const nsCString& matchKey = listOfWeakConns->ElementAt(j).mKey;
+     if (matchKey != key.mString) {
+@@ -4201,6 +4210,42 @@ void nsHttpConnectionMgr::CheckTransInPendingQueue(nsHttpTransaction* aTrans) {
    MOZ_ASSERT(!foundInPendingQ);
  }
  
@@ -1967,10 +2036,18 @@ index 62bdede38a..b13b1f63cd 100644
                                               nsresult aError);
    void SetRetryDifferentIPFamilyForHttp3(nsHttpConnectionInfo* ci,
 diff --git a/netwerk/protocol/http/nsHttpTransaction.cpp b/netwerk/protocol/http/nsHttpTransaction.cpp
-index 25e215ddff..e0bfa622f5 100644
+index 25e215ddff..1ccaadec4e 100644
 --- a/netwerk/protocol/http/nsHttpTransaction.cpp
 +++ b/netwerk/protocol/http/nsHttpTransaction.cpp
-@@ -3925,6 +3925,11 @@ void nsHttpTransaction::MaybeCancelFallbackTimer() {
+@@ -9,6 +9,7 @@
+ #include <utility>
+ 
+ #include "HTTPSRecordResolver.h"
++#include "HttpConnectionUDP.h"
+ #include "HttpLog.h"
+ #include "MockHttpAuth.h"
+ #include "NSSErrorsService.h"
+@@ -3925,6 +3926,11 @@ void nsHttpTransaction::MaybeCancelFallbackTimer() {
      mHttp3TunnelFallbackTimer->Cancel();
      mHttp3TunnelFallbackTimer = nullptr;
    }
@@ -1982,7 +2059,7 @@ index 25e215ddff..e0bfa622f5 100644
  }
  
  void nsHttpTransaction::OnBackupConnectionReady(bool aTriggeredByHTTPSRR) {
-@@ -3941,6 +3946,18 @@ void nsHttpTransaction::OnBackupConnectionReady(bool aTriggeredByHTTPSRR) {
+@@ -3941,6 +3947,18 @@ void nsHttpTransaction::OnBackupConnectionReady(bool aTriggeredByHTTPSRR) {
      return;
    }
  
@@ -2001,7 +2078,7 @@ index 25e215ddff..e0bfa622f5 100644
    if (mConnection) {
      if (mConnection->Version() != HttpVersion::v3_0) {
        LOG(("Already have non-HTTP/3 conn:%p", mConnection.get()));
-@@ -3994,15 +4011,90 @@ static void CreateBackupConnection(
+@@ -3994,15 +4012,82 @@ static void CreateBackupConnection(
      trans->SetParallelSpeculativeConnectLimit(limit);
      trans->SetIgnoreIdle(true);
    }
@@ -2016,10 +2093,6 @@ index 25e215ddff..e0bfa622f5 100644
    gHttpHandler->ConnMgr()->DoFallbackConnection(trans, false);
  }
  
-+// Camoucat: a relay that takes longer than this has had its chance: TCP
-+// starts, and the relay may still win the request.
-+static constexpr uint32_t kRelayWaitMs = 2000;
-+
 +// Camoucat: the timers that start a TCP connection beside an HTTP/3 one give
 +// QUIC that long to answer. Behind a SOCKS5 proxy QUIC's first datagram waits
 +// for the relay, and its answer crosses the proxy, so a timer that ran out
@@ -2061,15 +2134,11 @@ index 25e215ddff..e0bfa622f5 100644
 +    mFallbackDue = now;
 +  }
 +  if (*lag == TimeDuration::Forever()) {
-+    if ((now - mFallbackDue).ToMilliseconds() + 2 * aDelay > kRelayWaitMs) {
-+      *waited = true;
-+      return false;
-+    }
 +    CreateAndStartTimer(aTimer, this, aDelay);
 +    return !!aTimer;
 +  }
 +  *waited = true;
-+  mFallbackDue += *lag;
++  mFallbackDue += std::min(*lag, HttpConnectionUDP::RelayWait());
 +  const double left = (mFallbackDue - now).ToMilliseconds();
 +  if (left < 1) {
 +    return false;
@@ -2092,7 +2161,7 @@ index 25e215ddff..e0bfa622f5 100644
  
    if (mConnInfo->IsHttp3ProxyConnection()) {
      mBackupConnInfo = mConnInfo->CreateConnectUDPFallbackConnInfo();
-@@ -4063,6 +4155,11 @@ void nsHttpTransaction::OnFastFallbackTimer() {
+@@ -4063,6 +4148,11 @@ void nsHttpTransaction::OnFastFallbackTimer() {
         mConnected));
  
    mFastFallbackTimer = nullptr;
@@ -2104,7 +2173,7 @@ index 25e215ddff..e0bfa622f5 100644
  
    MOZ_ASSERT(mHTTPSSVCRecord && mOrigConnInfo);
    if (!mHTTPSSVCRecord || !mOrigConnInfo) {
-@@ -4149,6 +4246,9 @@ nsHttpTransaction::Notify(nsITimer* aTimer) {
+@@ -4149,6 +4239,9 @@ nsHttpTransaction::Notify(nsITimer* aTimer) {
      OnHttp3BackupTimer();
    } else if (aTimer == mHttp3TunnelFallbackTimer) {
      OnHttp3TunnelFallbackTimer();
