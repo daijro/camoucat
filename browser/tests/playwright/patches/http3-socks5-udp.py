@@ -79,10 +79,11 @@ NAME = "h3-guard.test"
 # Firefox speaks no HTTP/3 to a certificate from an authority a user added.
 PREFS = {**DOH_ONLY, "network.http.http3.disable_when_third_party_roots_found": False}
 
-# Firefox gives up a QUIC connection that hears nothing for this long
-# (network.http.http3.idle_timeout). The twenty requests of FETCH take ten
-# seconds on TCP, and ten minutes when each one waits it out.
-QUIC_IDLE_SECONDS = 30
+# The twenty requests of FETCH are half a second apart, so on TCP a page takes ten
+# seconds with them. One that waits for a QUIC connection without a relay takes
+# up to 30 seconds longer (network.http.http3.idle_timeout). How long a single
+# request waits is http3-socks5-no-relay.py's to measure.
+TCP_SECONDS = 15
 
 # Fetch until the origin answers over HTTP/3 (the first answer carries Alt-Svc,
 # and the mapping is validated in the background), then report every answer.
@@ -603,7 +604,7 @@ async def main() -> int:
         checks.append((f"a proxy given {given} that {label} leaves the page on TCP, with no request waiting on QUIC",
                        seen and set(seen) == {"tcp"} and not blocked_origin.h3_peers
                        and (proxy.refused > 0 if not proxy.udp else len(proxy.relays) > 0)
-                       and took < 2 * QUIC_IDLE_SECONDS,
+                       and took < TCP_SECONDS,
                        (seen[:6], proxy.refused, len(proxy.relays), took)))
         proxy.close()
         blocked_origin.close()

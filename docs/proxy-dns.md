@@ -270,11 +270,13 @@ association is the one WebRTC uses (`mozilla::net::Socks5UdpAssociation`).
 Firefox sends a request over an HTTP/2 or HTTP/3 connection it already has to
 another host, when both names have an address in common (or the server names
 the host in an ORIGIN frame) and the certificate covers both. What it compares
-says nothing about the proxy. With a bypass list one context has connections
-of both kinds, so a proxied host could have joined a bypassed host's direct
-connection, and shown its server this machine's address. A request now joins
-only a connection that uses the same proxy, or no proxy as it does
-(`nsHttpConnectionInfo::SameProxy`).
+says nothing about the proxy, and with a bypass list one context has
+connections of both kinds. By default they stay apart by accident: Firefox
+leaves the page's site out of a proxied connection's partition key, and has it
+in a direct one's. With `privacy.partition.network_state.connection_with_proxy`
+on, a proxied host joined a bypassed host's direct connection, and its server
+saw this machine's address. So a request joins only a connection that uses the
+same proxy, or no proxy as it does (`nsHttpConnectionInfo::SameProxy`).
 `browser/tests/playwright/patches/proxy-bypass-coalescing.py` checks both ways
 Firefox finds such a connection.
 
