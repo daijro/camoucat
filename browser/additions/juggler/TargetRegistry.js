@@ -590,8 +590,7 @@ export class TargetRegistry {
 
     const window = Services.ww.openWindow(null, AppConstants.BROWSER_CHROME_URL, '_blank', features, args);
     await waitForWindowReady(window);
-    if (window.gBrowser.browsers.length !== 1)
-      throw new Error(`Unexpected number of tabs in the new window: ${window.gBrowser.browsers.length}`);
+    // The first tab is the page. An add-on can have opened others by now.
     const browser = window.gBrowser.browsers[0];
     let target = this._browserToTarget.get(browser);
     while (!target) {
@@ -871,6 +870,14 @@ export class PageTarget {
     });
     globalTabAndWindowActivationChain = result.catch(error => { /* swallow errors to keep chain running */ });
     return result;
+  }
+
+  // An add-on's new tab can take the front after activateAndRun gave it to
+  // this one.
+  keepSelected() {
+    const {gBrowser} = this._window;
+    if (gBrowser.selectedTab !== this._tab)
+      gBrowser.selectedTab = this._tab;
   }
 
   frameIdToBrowsingContext(frameId) {

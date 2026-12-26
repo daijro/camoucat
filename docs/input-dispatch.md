@@ -138,7 +138,9 @@ answered. So a mouse or wheel command first waits until the hit test names the
 browser's present page (`MouseDispatch.hasPointer`,
 `nsIDOMWindowUtils.jugglerMouseReaches`), and is dropped with a warning if that
 takes longer than `kAckDeadlineMs`. A new frame of another process gets the
-same wait, up to a second. The reverse holds too: once the page has another
+same wait, up to a second. While it waits, the page's tab is kept in front: an
+add-on that may open tabs can take the front after `activateAndRun` gave it to
+the page (guard `addon-tabs-while-driven.py`). The reverse holds too: once the page has another
 document, the waits for acks from the last one end (`EventWatcher.abandon`)
 instead of running out the deadline. Guard: `juggler-input-new-page.py`.
 

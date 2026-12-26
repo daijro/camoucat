@@ -119,6 +119,7 @@ GROUPS: Dict[str, Tuple[str, ...]] = {
     ),
     "parity": (
         "addon-tabs",
+        "addon-tabs-while-driven",
         "bare-launch-host-fonts",
         "browser-ui-branding",
         "certificate-revocations",
