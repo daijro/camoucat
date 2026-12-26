@@ -6,7 +6,7 @@ new_page() fail: "Unexpected number of tabs in the new window". One that opened
 its tab in front of a page between a click's tab switch and its dispatch took
 the click.
 
-A fixture add-on opens a tab in the front window every 100 ms and closes it
+A fixture add-on opens a tab in the front window every 500 ms and closes it
 soon after, while the driver clicks one page and opens others:
 
   - every click reaches the page, and returns within 3 s;
@@ -27,8 +27,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from helpers import resolve_binary  # noqa: E402
 
-CLICKS, PAGES = 40, 25
+CLICKS, PAGES = 300, 25
 SLOWEST_S = 3
+START_S = 5  # the add-on's first tab, after the page to click is there
 MANIFEST = {
     "manifest_version": 2,
     "name": "Tab opener",
@@ -37,8 +38,8 @@ MANIFEST = {
     "permissions": ["tabs"],
     "background": {"scripts": ["background.js"]},
 }
-BACKGROUND = """setInterval(() => browser.tabs.create({url: 'tab.html', active: true})
-  .then(tab => setTimeout(() => browser.tabs.remove(tab.id).catch(() => {}), 200), () => {}), 100);"""
+BACKGROUND = """setTimeout(() => setInterval(() => browser.tabs.create({url: 'tab.html', active: true})
+  .then(tab => setTimeout(() => browser.tabs.remove(tab.id).catch(() => {}), 300), () => {}), 500), %d);""" % (START_S * 1000)
 PAGE = b"""<!doctype html><title>page</title><body style="margin:0;height:900px"><script>
 document.documentElement.dataset.clicks = 0;
 addEventListener('click', () => document.documentElement.dataset.clicks++, true);</script>"""
@@ -71,7 +72,31 @@ async def main() -> int:
         root.joinpath("tab.html").write_text("<!doctype html><title>tab</title>")
         async with AsyncCamoucat(headless=True, os="linux", executable_path=str(resolve_binary()), geoip=False,
                                  addons=[addon], allow_addon_new_tab=True, i_know_what_im_doing=True) as browser:
-            refused, page = [], None
+            page, lost = await browser.new_page(), []
+            await page.goto(url)
+            await asyncio.sleep(START_S + 1)
+            for i in range(CLICKS):
+                start = time.monotonic()
+                try:
+                    await page.mouse.click(100 + i, 100)
+                except Exception as e:
+                    lost.append(f"click {i}: {e}".split("\n")[0])
+                    break
+                took = time.monotonic() - start
+                deadline = time.monotonic() + 1
+                while (got := int(await page.evaluate("() => document.documentElement.dataset.clicks"))) == 0:
+                    if time.monotonic() > deadline:
+                        break
+                    await asyncio.sleep(0.02)
+                await page.evaluate("() => { document.documentElement.dataset.clicks = 0; }")
+                if got != 1 or took > SLOWEST_S:
+                    lost.append(f"click {i}: {got} arrived, {took:.1f} s")
+                await asyncio.sleep(0.03)
+                if len(lost) == 3:  # a lost click can take 15 s
+                    break
+            checks.append((f"a click reaches the page, {i + 1 - len(lost)} of {i + 1}", lost))
+
+            refused = []
             for _ in range(PAGES):
                 context = await browser.new_context()
                 try:
@@ -83,27 +108,6 @@ async def main() -> int:
                     refused.append(str(e).split("\n")[0])
                 await context.close()
             checks.append((f"new_page() works, {PAGES - len(refused)} of {PAGES}", refused))
-
-            page, lost = None, []
-            while not page:
-                try:
-                    page = await (await browser.new_context()).new_page()
-                except Exception:
-                    pass
-            await page.goto(url)
-            for i in range(CLICKS):
-                start = time.monotonic()
-                await page.mouse.click(100 + i, 100)
-                took = time.monotonic() - start
-                deadline = time.monotonic() + 1
-                while (got := int(await page.evaluate("() => document.documentElement.dataset.clicks"))) == 0:
-                    if time.monotonic() > deadline:
-                        break
-                    await asyncio.sleep(0.02)
-                await page.evaluate("() => { document.documentElement.dataset.clicks = 0; }")
-                if got != 1 or took > SLOWEST_S:
-                    lost.append(f"click {i}: {got} arrived, {took:.1f} s")
-            checks.append((f"a click reaches the page, {CLICKS - len(lost)} of {CLICKS}", lost))
     for what, wrong in checks:
         print(f"  {'FAIL' if wrong else 'PASS'}  {what}" + (f": {wrong[:3]}" if wrong else ""))
     failed = sum(bool(wrong) for _, wrong in checks)
