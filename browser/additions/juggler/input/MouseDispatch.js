@@ -319,7 +319,12 @@ export class MouseDispatch {
     this._sendAbsolute('mouseover', absX, absY);
   }
 
-  /** Wheel events take the same conversion; they are not acked. */
+  /**
+   * Wheel events take the same conversion; they are not acked. ASYNC_ENABLED
+   * sends them through the compositor, as the widget sends a real one: it
+   * scrolls what is under the pointer, and a cross-site iframe there gets the
+   * event. Without it the page around the iframe did.
+   */
   sendWheel(x, y, {deltaX, deltaY, deltaZ, deltaMode, lineOrPageDeltaX, lineOrPageDeltaY, nativeNotches = false}) {
     const {x: absX, y: absY} = this.toAbsolute(x, y);
     const utils = this._win.windowUtils;
@@ -338,6 +343,6 @@ export class MouseDispatch {
       this._args.modifiers,
       lineOrPageDeltaX,
       lineOrPageDeltaY,
-      nativeNotches ? utils.WHEEL_EVENT_NATIVE_NOTCHES : 0);
+      utils.WHEEL_EVENT_ASYNC_ENABLED | (nativeNotches ? utils.WHEEL_EVENT_NATIVE_NOTCHES : 0));
   }
 }

@@ -6,7 +6,8 @@ page replaces one of another process, or comes back from the back/forward
 cache, the compositor still shows the page before it until the new one is
 composited. A click right after goto() of a page that was busy while it loaded
 was lost in about 2 of 5 runs and took 10 s; one right after go_back() was lost
-every time.
+every time. A wheel turn over an iframe of another site never reached it: the
+page around it scrolled.
 
 Each way to a new page, then at once one click, wheel turn or key press:
 

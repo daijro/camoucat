@@ -337,6 +337,13 @@ mouse on Linux or Windows here; the Windows recordings (`win-i9-intel`,
 (`deltaMode` 0), a shape `mouse.wheel` does not produce.
 `browser/tests/playwright/patches/driven-wheel-notches.py` checks each shape.
 
+A wheel event takes the compositor's way too (`WHEEL_EVENT_ASYNC_ENABLED`), as
+the widget sends a real one. The compositor scrolls what is under the pointer,
+and the event goes to the frame that scrolls: a cross-site iframe, or the page
+around one that has nothing to scroll. Both were the same with an XTest wheel
+on Xvfb. Without it every wheel event went to the page's own process, and the
+page scrolled under an iframe that should have.
+
 ## Pasted text
 
 Playwright's `fill()` and `keyboard.insert_text()` send `Page.insertText`. A
