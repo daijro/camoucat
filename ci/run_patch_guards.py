@@ -40,6 +40,7 @@ GROUPS: Dict[str, Tuple[str, ...]] = {
         "animation-timing",
         "audio-matches-stock",
         "baseline-protections",
+        "config-round-trip",
         "context-app-version",
         "context-font-local-routes",
         "context-http-user-agent",

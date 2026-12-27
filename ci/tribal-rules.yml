@@ -1179,3 +1179,16 @@ rules:
       it, and an unsigned file calling itself Mozilla's is an impersonation.
       CompanyName comes from MOZ_APP_VENDOR and no trademark line is claimed;
       the copyright line still credits the Mozilla developers, whose code it is.
+
+  - id: every-setting-is-read-back
+    title: Every fingerprint setting is read back from a page with two unusual values
+    check: manual   # browser/tests/playwright/patches/config-round-trip.py, on every pull request
+    evidence:
+      - "CamouBrowser/camoucore#124: NewContext dropped the drawn devicePixelRatio, and no suite noticed, because 1 is a usual value"
+      - "browser/patches/webrtc-ip-spoofing.patch: with webrtc:ipv6 set, setLocalDescription() always threw, and no guard set the key"
+    rationale: >-
+      A setting the browser drops falls back to a default, and a default passes
+      any check that asks only for a plausible value. Two identities whose
+      values differ from the defaults and from each other cannot both match one.
+      A new key of properties.json fails the guard until it is read back there
+      or listed with the guard that covers it.

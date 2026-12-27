@@ -1,5 +1,5 @@
 diff --git a/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp b/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
-index bade2f403c..39ace626b3 100644
+index 476a4d3..70073e2 100644
 --- a/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
 +++ b/dom/media/webrtc/jsapi/PeerConnectionImpl.cpp
 @@ -105,6 +105,8 @@
@@ -11,7 +11,7 @@ index bade2f403c..39ace626b3 100644
  #include "nsDocShell.h"
  #include "nsContentUtils.h"
  #include "nsDOMJSUtils.h"
-@@ -1811,11 +1813,13 @@ already_AddRefed<dom::Promise> PeerConnectionImpl::GetStats(
+@@ -1803,11 +1805,13 @@ already_AddRefed<dom::Promise> PeerConnectionImpl::GetStats(
    auto ipv4Opt = SpoofIP(false);
    auto ipv6Opt = SpoofIP(true);
    bool shouldSanitizeStats = ipv4Opt || ipv6Opt;
@@ -26,7 +26,7 @@ index bade2f403c..39ace626b3 100644
                UniquePtr<dom::RTCStatsReportInternal>&& aReport) {
              // Camoucat: Sanitize IP addresses in stats before exposing to JS
              if (shouldSanitizeStats && aReport) {
-@@ -1833,9 +1837,11 @@ already_AddRefed<dom::Promise> PeerConnectionImpl::GetStats(
+@@ -1825,9 +1829,11 @@ already_AddRefed<dom::Promise> PeerConnectionImpl::GetStats(
                    addr.Assign(NS_ConvertUTF16toUTF8(candStat.mAddress.Value()));
                    // Check for colons AND no periods to avoid IPv4:port false positives
                    bool isIPv6 = addr.FindChar(':') != kNotFound && addr.FindChar('.') == kNotFound;
@@ -40,7 +40,7 @@ index bade2f403c..39ace626b3 100644
                      candStat.mAddress.Value() = NS_ConvertUTF8toUTF16(ipv4Opt.value().c_str());
                    }
                  }
-@@ -2489,6 +2495,10 @@ PeerConnectionImpl::Close() {
+@@ -2481,6 +2487,10 @@ PeerConnectionImpl::Close() {
  
    if (mStunAddrsRequest) {
      for (const auto& hostname : mRegisteredMDNSHostnames) {
@@ -51,7 +51,7 @@ index bade2f403c..39ace626b3 100644
        mStunAddrsRequest->SendUnregisterMDNSHostname(
            nsCString(hostname.c_str()));
      }
-@@ -3386,6 +3396,7 @@ void PeerConnectionImpl::CandidateReady(const std::string& candidate_,
+@@ -3378,6 +3388,7 @@ void PeerConnectionImpl::CandidateReady(const std::string& candidate_,
    STAMP_TIMECARD(mTimeCard, "Ice Candidate gathered");
    PC_AUTO_ENTER_API_CALL_VOID_RETURN(false);
  
@@ -59,7 +59,7 @@ index bade2f403c..39ace626b3 100644
    const std::string& candidate = [&]() -> const std::string& {
      if (ShouldSpoofCandidateIP()) {
        static std::string spoofedCandidate;
-@@ -3520,10 +3531,11 @@ bool isSpecialIP(const std::string& ip) {
+@@ -3512,10 +3523,11 @@ bool isSpecialIP(const std::string& ip) {
  
  std::string getMaskForIP(const std::string& ip,
                           const std::optional<std::string>& ipv4Value,
@@ -74,7 +74,7 @@ index bade2f403c..39ace626b3 100644
    }
    // Use colons AND no periods to avoid IPv4:port false positives
    bool isIPv6 = (ip.find(':') != std::string::npos) && (ip.find('.') == std::string::npos);
-@@ -3543,7 +3555,8 @@ std::string getMaskForIP(const std::string& ip,
+@@ -3535,7 +3547,8 @@ std::string getMaskForIP(const std::string& ip,
  
  std::string replaceIPAddresses(const std::string& input, const char* pattern,
                                 const std::optional<std::string>& ipv4,
@@ -84,7 +84,7 @@ index bade2f403c..39ace626b3 100644
    // Replace IP addresses in a output line
    mozilla::RustRegex regex(pattern);
    if (!regex.IsValid()) {
-@@ -3556,7 +3569,7 @@ std::string replaceIPAddresses(const std::string& input, const char* pattern,
+@@ -3548,7 +3561,7 @@ std::string replaceIPAddresses(const std::string& input, const char* pattern,
  
    while (auto match = iter.Next()) {
      std::string ip = input.substr(match->start, match->end - match->start);
@@ -93,7 +93,7 @@ index bade2f403c..39ace626b3 100644
  
      if (mask != ip) {
        result.append(input, lastEnd, match->start - lastEnd);
-@@ -3572,6 +3585,38 @@ std::string replaceIPAddresses(const std::string& input, const char* pattern,
+@@ -3564,6 +3577,38 @@ std::string replaceIPAddresses(const std::string& input, const char* pattern,
    return result;
  }
  
@@ -132,7 +132,7 @@ index bade2f403c..39ace626b3 100644
  std::string PeerConnectionImpl::SpoofCandidateIP(const std::string& candidate) {
    if (!ShouldSpoofCandidateIP() || candidate.empty()) {
      return candidate;
-@@ -3582,10 +3627,11 @@ std::string PeerConnectionImpl::SpoofCandidateIP(const std::string& candidate) {
+@@ -3574,10 +3619,11 @@ std::string PeerConnectionImpl::SpoofCandidateIP(const std::string& candidate) {
  
    // ipv4
    const char* ipv4Pattern = "(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)";
@@ -146,22 +146,7 @@ index bade2f403c..39ace626b3 100644
  
    return result;
  }
-@@ -3624,10 +3670,12 @@ nsresult PeerConnectionImpl::SanitizeSDPForIPLeak(std::string& sdp) {
- 
-   // ipv4
-   const char* ipv4Pattern = "(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)";
--  processedSdp = replaceIPAddresses(processedSdp, ipv4Pattern, ipv4, ipv6);
-+  processedSdp = replaceIPAddresses(processedSdp, ipv4Pattern, ipv4, ipv6,
-+                                    mProxiedAddresses);
-   // ipv6 - comprehensive pattern handles all formats including compressed (::1, fe80::, etc.)
-   const char* ipv6Pattern = "(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,7}:|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,5}(?::[0-9A-Fa-f]{1,4}){1,2}|(?:[0-9A-Fa-f]{1,4}:){1,4}(?::[0-9A-Fa-f]{1,4}){1,3}|(?:[0-9A-Fa-f]{1,4}:){1,3}(?::[0-9A-Fa-f]{1,4}){1,4}|(?:[0-9A-Fa-f]{1,4}:){1,2}(?::[0-9A-Fa-f]{1,4}){1,5}|[0-9A-Fa-f]{1,4}:(?::[0-9A-Fa-f]{1,4}){1,6}|:(?::[0-9A-Fa-f]{1,4}){1,7}|::)";
--  processedSdp = replaceIPAddresses(processedSdp, ipv6Pattern, ipv4, ipv6);
-+  processedSdp = replaceIPAddresses(processedSdp, ipv6Pattern, ipv4, ipv6,
-+                                    mProxiedAddresses);
- 
-   if (processedSdp != originalSdp) {
-     sdp = processedSdp;
-@@ -4049,7 +4097,13 @@ void PeerConnectionImpl::OnCandidateFound(const std::string& aTransportId,
+@@ -3995,7 +4041,13 @@ void PeerConnectionImpl::OnCandidateFound(const std::string& aTransportId,
    if (mStunAddrsRequest && !aCandidateInfo.mMDNSAddress.empty()) {
      MOZ_ASSERT(!aCandidateInfo.mActualAddress.empty());
  
@@ -176,7 +161,7 @@ index bade2f403c..39ace626b3 100644
        auto itor = mRegisteredMDNSHostnames.find(aCandidateInfo.mMDNSAddress);
  
        // We'll see the address twice if we're generating both UDP and TCP
-@@ -5066,7 +5120,10 @@ bool PeerConnectionImpl::GetPrefDefaultAddressOnly() const {
+@@ -5012,7 +5064,10 @@ bool PeerConnectionImpl::GetPrefDefaultAddressOnly() const {
        Preferences::GetBool("media.peerconnection.ice.default_address_only",
                             false) ||
        ShouldSpoofCandidateIP();
@@ -187,7 +172,7 @@ index bade2f403c..39ace626b3 100644
        !MediaManager::Get()->IsActivelyCapturingOrHasAPermission(winId);
    return default_address_only;
  }
-@@ -5074,6 +5131,12 @@ bool PeerConnectionImpl::GetPrefDefaultAddressOnly() const {
+@@ -5020,6 +5075,12 @@ bool PeerConnectionImpl::GetPrefDefaultAddressOnly() const {
  bool PeerConnectionImpl::GetPrefObfuscateHostAddresses() const {
    MOZ_ASSERT(NS_IsMainThread());
  
@@ -200,7 +185,7 @@ index bade2f403c..39ace626b3 100644
    uint64_t winId = mWindow->WindowID();
  
    bool obfuscate_host_addresses = Preferences::GetBool(
-@@ -5109,6 +5172,19 @@ void PeerConnectionImpl::AddIceCandidate(const std::string& aCandidate,
+@@ -5055,6 +5116,19 @@ void PeerConnectionImpl::AddIceCandidate(const std::string& aCandidate,
  
        if (nPeriods == 1 &&
            addr.rfind(".local") + dotLocalLength == addr.length()) {
@@ -221,7 +206,7 @@ index bade2f403c..39ace626b3 100644
            PendingIceCandidate cand;
            cand.mCandidate = aCandidate;
 diff --git a/dom/media/webrtc/jsapi/PeerConnectionImpl.h b/dom/media/webrtc/jsapi/PeerConnectionImpl.h
-index fdeb8675c3..dc95864053 100644
+index 558aa35..d0df102 100644
 --- a/dom/media/webrtc/jsapi/PeerConnectionImpl.h
 +++ b/dom/media/webrtc/jsapi/PeerConnectionImpl.h
 @@ -6,6 +6,7 @@
@@ -232,9 +217,9 @@ index fdeb8675c3..dc95864053 100644
  #include <string>
  #include <vector>
  
-@@ -625,6 +626,17 @@ class PeerConnectionImpl final
+@@ -624,6 +625,17 @@ class PeerConnectionImpl final
+   std::optional<std::string> SpoofIP(bool aIPv6) const;
    bool ShouldSpoofCandidateIP() const;
-   nsresult SanitizeSDPForIPLeak(std::string& sdp);
    std::string SpoofCandidateIP(const std::string& candidate);
 +  // Camoucat: remembers a srflx or relay candidate's address that came through
 +  // the proxy, which the spoofing above leaves as it is.
@@ -250,7 +235,7 @@ index fdeb8675c3..dc95864053 100644
    // Camoucat: when spoofing is on and no host candidate reached the page,
    // surface the pair a real gather reports. Never a srflx, which only a STUN
    // answer can produce.
-@@ -730,6 +742,11 @@ class PeerConnectionImpl final
+@@ -729,6 +741,11 @@ class PeerConnectionImpl final
    // with the UDP host's port, so a gather never brings a second host set.
    bool mSurfacedHostCandidate = false;
    uint16_t mSurfacedHostUdpPort = 0;
