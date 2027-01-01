@@ -22,6 +22,8 @@
 
 Camoucat is an independent open-source project and is not officially associated with, affiliated with, or endorsed by Mozilla.
 
+Read [Privacy and background connections](docs/privacy.md) for telemetry controls, media downloads, and what the privacy checks establish.
+
 ---
 
 # Sponsors
@@ -513,9 +515,9 @@ The full option list is in the [Python driver README](https://github.com/CamouBr
 
 | What | Where |
 |---|---|
-| Telemetry and data reporting removed at compile time | `librewolf/` patches |
+| Firefox telemetry and data reporting disabled; launcher reporting is a separate control | [Privacy controls](docs/privacy.md#launcher-telemetry-is-separate) |
 | Onboarding messages disabled | `ghostery/` patch |
-| Mozilla services and background traffic turned off | [`browser/settings/camoucat.cfg`](browser/settings/camoucat.cfg) |
+| Mozilla background services disabled, except media-component downloads needed for compatibility | [Background connections and their privacy implications](docs/privacy.md#media-downloads-and-compatibility) |
 | Firefox's bundled certificate revocations (OneCRL) enforced in every profile, with no network fetch | Stock Firefox since 159 |
 | Stock browser UI: no theme, toolbar or dialog changes | |
 
