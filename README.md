@@ -730,11 +730,24 @@ Artifacts are written to `browser/dist/`.
 
 ### With Docker
 
+The builder uses Ubuntu 24.04. On Apple Silicon hosts, pass
+`--platform linux/amd64` to both `docker build` and `docker run`: the builder
+installs x86-specific dependencies such as `libc6-i386`. The container platform
+is independent of the browser architecture selected with `--arch`.
+
 ```bash
 cd browser
 docker build -t camoucat-builder .
 docker run -v "$(pwd)/dist:/app/dist" camoucat-builder --target linux --arch x86_64
 docker run -v "$(pwd)/dist:/app/dist" camoucat-builder --target windows --arch x86_64
+```
+
+For a macOS ARM64 browser from an Apple Silicon host:
+
+```bash
+cd browser
+docker build --platform linux/amd64 -t camoucat-builder .
+docker run --platform linux/amd64 -v "$(pwd)/dist:/app/dist" camoucat-builder --target macos --arch arm64
 ```
 
 The container takes the `multibuild.py` flags. Add
