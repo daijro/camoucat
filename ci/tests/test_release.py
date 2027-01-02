@@ -297,14 +297,17 @@ def _wrapper(tmp_path):
     return root
 
 
+SHA256 = {"camoucat-156.0.1-beta.33-lin.x86_64.zip": "a" * 64}
+
+
 def test_stamp_writes_the_pin_and_every_version(tmp_path):
     root = _wrapper(tmp_path)
-    release.stamp_checkout("v156.0.1-beta.33", "0.5.8b2", "0.5.8-beta.2", "daijro/camoucat", root)
+    release.stamp_checkout("v156.0.1-beta.33", "0.5.8b2", "0.5.8-beta.2", "daijro/camoucat", SHA256, root)
 
     for rel in release.PIN_PATHS:  # the PyPI package's and the npm package's
         assert json.loads((root / rel).read_text()) == {
             "tag": "v156.0.1-beta.33", "repo": "daijro/camoucat", "repo_name": "Official",
-            "version": "156.0.1", "build": "beta.33",
+            "version": "156.0.1", "build": "beta.33", "sha256": SHA256,
         }, rel
     assert 'version = "0.5.8b2"' in (root / release.PYPI_DIR / "pyproject.toml").read_text()
     pkg = json.loads((root / release.NPM_DIR / "package.json").read_text())
@@ -316,11 +319,25 @@ def test_stamp_writes_the_pin_and_every_version(tmp_path):
     assert release.driver_version(root) == release.driver_version()
 
 
+def test_the_pin_holds_the_sha256_of_every_browser_archive(monkeypatch):
+    def assets(*digests):
+        found = [{"name": f"b-{i}.zip", "digest": d} for i, d in enumerate(digests)]
+        monkeypatch.setattr(release, "http_json", lambda *a, **k: {"assets": [{"name": "manifest.json"}, *found]})
+
+    assets("sha256:" + "a" * 64, "sha256:" + "b" * 64)
+    assert release.release_sha256("v1.0-beta.1", "o/r") == {"b-0.zip": "a" * 64, "b-1.zip": "b" * 64}
+    # A package without one could not be installed, so it is not released.
+    for digests in ((), ("sha256:" + "a" * 64, None)):
+        assets(*digests)
+        with pytest.raises(ValueError, match="no sha256"):
+            release.release_sha256("v1.0-beta.1", "o/r")
+
+
 def test_stamp_names_the_repository_that_publishes(tmp_path):
     """npm refuses a package whose repository.url is not the repository its
     provenance names, so a release after a rename publishes nothing (0.5.10)."""
     root = _wrapper(tmp_path)
-    release.stamp_checkout("v156.0.1-beta.33", "0.5.8", "0.5.8", "someone/renamed", root)
+    release.stamp_checkout("v156.0.1-beta.33", "0.5.8", "0.5.8", "someone/renamed", SHA256, root)
     pkg = json.loads((root / release.NPM_DIR / "package.json").read_text())
     assert pkg["repository"]["url"] == "git+https://github.com/someone/renamed.git"
 
@@ -335,7 +352,7 @@ def test_the_pin_and_the_driver_agree_on_its_format(tmp_path):
     """What stamp writes is what the installed driver's loader reads."""
     browser_pin = pytest.importorskip("camoucat.browser_pin")
     root = _wrapper(tmp_path)
-    release.stamp_checkout("v156.0.1-beta.33", "0.5.8", "0.5.8", "daijro/camoucat", root)
+    release.stamp_checkout("v156.0.1-beta.33", "0.5.8", "0.5.8", "daijro/camoucat", SHA256, root)
     pin = browser_pin.load_pin(root / release.PIN_PATHS[0])
     assert (pin.repo_name, pin.version, pin.build, pin.tag) == \
         ("official", "156.0.1", "beta.33", "v156.0.1-beta.33")

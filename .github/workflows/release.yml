@@ -512,15 +512,17 @@ jobs:
 
   # ---------------------------------------------------------------------------
   build-library:
-    # Built and checked once, before anything is published or promoted; the
-    # publish jobs upload exactly these files.
-    needs: plan
+    # Built and checked once, before either package is published or a browser is
+    # promoted; the publish jobs upload exactly these files. After the browser it
+    # pins is published, because the pin holds the sha256 of its files.
+    needs: [plan, publish-browser]
     outputs:
       publish_pypi: ${{ steps.wrapper.outputs.publish_pypi }}
       publish_npm: ${{ steps.wrapper.outputs.publish_npm }}
     if: >-
       !cancelled() && needs.plan.result == 'success' &&
-      needs.plan.outputs.publish_library == 'true'
+      needs.plan.outputs.publish_library == 'true' &&
+      (needs.plan.outputs.build_browser != 'true' || needs.publish-browser.result == 'success')
     runs-on: ubuntu-24.04
     permissions:
       contents: read

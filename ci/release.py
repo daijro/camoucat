@@ -798,7 +798,20 @@ def cmd_tested(_: argparse.Namespace) -> int:
     return 0
 
 
-def pin_json(browser_tag: str, repo: str) -> str:
+def release_sha256(browser_tag: str, repo: str) -> Dict[str, str]:
+    """The sha256 of each browser archive of a release, by file name. The launcher checks its download
+    against these, because GitHub's own digest changes with a file that is replaced later."""
+    release = http_json(f"https://api.github.com/repos/{repo}/releases/tags/{browser_tag}",
+                        headers=gh_headers())
+    sums = {a["name"]: (a.get("digest") or "").removeprefix("sha256:")
+            for a in release["assets"] if a["name"].endswith(".zip")}
+    if not sums or not all(re.fullmatch("[0-9a-f]{64}", s) for s in sums.values()):
+        raise ValueError(f"{repo} {browser_tag}: GitHub names no sha256 for every browser archive "
+                         f"({', '.join(sorted(sums)) or 'it has none'})")
+    return dict(sorted(sums.items()))
+
+
+def pin_json(browser_tag: str, repo: str, sha256: Dict[str, str]) -> str:
     m = _BROWSER_TAG.match(browser_tag)
     if not m:
         raise ValueError(f"{browser_tag!r} is not a browser release tag")
@@ -808,13 +821,14 @@ def pin_json(browser_tag: str, repo: str) -> str:
         "repo_name": "Official",
         "version": m["version"],
         "build": f"{m['prefix']}.{m['n']}",
+        "sha256": sha256,
     }, indent=2) + "\n"
 
 
 def stamp_checkout(browser_tag: str, py_version: str, npm_version: str, repo: str,
-                   root: Path = REPO_ROOT) -> None:
+                   sha256: Dict[str, str], root: Path = REPO_ROOT) -> None:
     """Write a release's versions, browser pin and npm repository into the wrapper at `root`."""
-    pin = pin_json(browser_tag, repo)
+    pin = pin_json(browser_tag, repo, sha256)
     for rel in PIN_PATHS:
         (root / rel).write_text(pin)
     # The PyPI page is the repository's README. A link to it does not survive
@@ -872,12 +886,13 @@ def cmd_stamp(args: argparse.Namespace) -> int:
     if (args.py_version is None) != (args.npm_version is None):
         die("stamp takes both --py-version and --npm-version (a release), or neither (the installed driver)")
     try:
+        sha256 = release_sha256(args.browser_tag, repo_name())
         if args.py_version is not None:
-            stamp_checkout(args.browser_tag, args.py_version, args.npm_version, repo_name())
+            stamp_checkout(args.browser_tag, args.py_version, args.npm_version, repo_name(), sha256)
             log(f"stamped {PYPI_PROJECT} {args.py_version} / {NPM_PACKAGE} {args.npm_version} "
                 f"with browser {args.browser_tag}")
             return 0
-        pin = pin_json(args.browser_tag, repo_name())
+        pin = pin_json(args.browser_tag, repo_name(), sha256)
     except ValueError as err:
         die(str(err))
     files = installed_pin_files()

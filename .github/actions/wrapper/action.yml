@@ -40,6 +40,7 @@ runs:
     - name: Stamp the version and the paired browser
       shell: bash
       env:
+        GITHUB_TOKEN: ${{ github.token }} # reads the browser release's digests
         BROWSER_TAG: ${{ inputs.browser-tag }}
         PY_VERSION: ${{ inputs.py-version }}
         NPM_VERSION: ${{ inputs.npm-version }}
