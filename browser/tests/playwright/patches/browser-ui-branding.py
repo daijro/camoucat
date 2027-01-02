@@ -19,7 +19,10 @@ What PASS means:
     * each kFirefoxArt image is Camoucat's logo in those two, and never in a web
       page, which loads only those of contentaccessible packages, as in Firefox;
     * a page that follows a redirect to a logo gets an error, as in Firefox:
-      redirects are opened by the parent process.
+      redirects are opened by the parent process;
+    * a page's XML cannot read the brand name out of chrome://branding/locale/
+      brand.dtd, which Firefox no longer ships. A DTD needs no
+      contentaccessible flag to load, so contentaccessible-parity.py misses it.
 """
 
 import asyncio
@@ -55,6 +58,13 @@ SHOW = """src => new Promise(resolve => {
   document.getElementById(img.id)?.remove();
   document.documentElement.append(img);
 })"""
+
+BRAND_ENTITIES = ("brandShortName", "brandFullName", "vendorShortName")
+BRAND_FROM_DTD = """entity => new DOMParser().parseFromString(`<!DOCTYPE a [
+  <!ENTITY % brand SYSTEM "chrome://branding/locale/brand.dtd">
+  %brand;
+  <!ATTLIST a name CDATA "&${entity};">
+]><a/>`, 'text/xml').documentElement.getAttribute('name')"""
 
 
 def shipped(directory: str) -> dict:
@@ -160,6 +170,9 @@ async def main() -> int:
             failures.append("a page could not follow a redirect to an ordinary image")
         if await render(web, f"{site}/to-logo") is not None:
             failures.append("a page followed a redirect to a chrome:// logo")
+        for entity in BRAND_ENTITIES:
+            if (brand := await web.evaluate(BRAND_FROM_DTD, entity)) is not None:
+                failures.append(f"a page read {entity} {brand!r} from brand.dtd")
 
     for failure in failures:
         print(f"FAIL: {failure}")
