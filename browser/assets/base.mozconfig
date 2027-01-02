@@ -46,10 +46,16 @@ mk_add_options MOZ_AUTOMATION_INSTALLER=0
 # Optimized as stock builds every desktop release (ci/tribal-rules.yml:
 # builds-are-optimized-like-stock): Mozilla's PGO profile for the same Firefox
 # (scripts/pgo.py), and full LTO where stock's configure picks it.
+# Pull requests test a ThinLTO build (CAMOUCAT_LTO, tests.yml): the full link takes
+# 20-27 minutes on a hosted runner. main and every release build in full.
+if [ "$CAMOUCAT_LTO" = thin ]; then
+  ac_add_options --enable-lto=cross,thin
+else
 case "$CAMOUCAT_TARGET" in
   x86_64-pc-linux-gnu|x86_64-pc-windows-msvc) ac_add_options --enable-lto=cross,full ;;
   *) ac_add_options --enable-lto=cross ;;
 esac
+fi
 ac_add_options --enable-profile-use=cross
 ac_add_options --with-pgo-profile-path="$CAMOUCAT_PGO_PROFILE/merged.profdata"
 ac_add_options --with-pgo-jarlog="$CAMOUCAT_PGO_PROFILE/en-US.log"
@@ -64,4 +70,10 @@ ac_add_options --enable-rust-simd
 # Mozilla's PGO profile was trained on the old-ABI code.
 case "$CAMOUCAT_TARGET" in
   *-linux-gnu) ac_add_options --enable-stdcxx-compat ;;
+esac
+
+# scripts/package.py unpacks mach's package at once to add the fonts, so
+# compressing it (XZ, the default on Linux) only costs 3-4 minutes.
+case "$CAMOUCAT_TARGET" in
+  *-linux-gnu) ac_add_options MOZ_PKG_FORMAT=TAR ;;
 esac

@@ -199,9 +199,39 @@ GROUPS: Dict[str, Tuple[str, ...]] = {
 }
 
 
-def gate_name(group: Optional[str]) -> str:
-    """patch_guards for the whole set, patch_guards_<group> for one group."""
-    return f"patch_guards_{group}" if group else "patch_guards"
+# CI runs a group in this many parallel jobs.
+SHARDS: Dict[str, int] = {"spoofing": 2, "automation": 2, "parity": 4}
+
+# Guards that take over half a minute on a hosted runner, in seconds (run
+# 52013564522). Only used to spread them evenly; a missing or stale entry makes
+# a shard slower, never skips a guard.
+SLOW: Dict[str, int] = {
+    "addon-tabs-while-driven": 375, "http3-https-record-socks5": 166,
+    "juggler-input-new-page": 158, "getter-cost-parity": 130,
+    "http3-socks5-no-relay": 123, "search-service-init": 121,
+    "context-proxy-after-close": 99, "http3-socks5-udp": 89,
+    "socks5-optimistic-data": 72, "no-background-traffic": 64,
+    "https-first-proxy-dns": 56, "pac-failure-keeps-proxy": 43,
+    "driven-keys-page-change": 40, "gnome-window-frame-headless": 38,
+    "ublock-connections-socks5": 33,
+}
+
+
+def gate_name(group: Optional[str], shard: Optional[int] = None) -> str:
+    """patch_guards for the whole set, patch_guards_<group>[_<shard>] for a part."""
+    name = f"patch_guards_{group}" if group else "patch_guards"
+    return f"{name}_{shard}" if shard else name
+
+
+def shard_of(names: List[str], index: int, count: int) -> List[str]:
+    """Part `index` (from 1) of `count`: longest first, each to the lightest part."""
+    parts: List[List[str]] = [[] for _ in range(count)]
+    loads = [0] * count
+    for name in sorted(names, key=lambda n: (-SLOW.get(n, 8), n)):
+        lightest = loads.index(min(loads))
+        parts[lightest].append(name)
+        loads[lightest] += SLOW.get(name, 8)
+    return sorted(parts[index - 1])
 
 
 def guards() -> List[Path]:
@@ -240,11 +270,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--timeout", type=int, default=600, help="per guard")
     parser.add_argument("--only", nargs="*", help="run only these guard names")
     parser.add_argument("--group", choices=sorted(GROUPS), help="run one group (default: all)")
+    parser.add_argument("--shard", help="I/N: run part I of N of the group")
     args = parser.parse_args(argv)
 
     from ._pytest import built_binary
 
-    result = evidence.GateResult(gate=gate_name(args.group))
+    index, count = (int(n) for n in args.shard.split("/")) if args.shard else (None, 1)
+    if index and not 1 <= index <= count:
+        parser.error(f"--shard {args.shard}: want I/N with 1 <= I <= N")
+    result = evidence.GateResult(gate=gate_name(args.group, index))
     binary = args.binary or built_binary()
     if not binary.exists():
         result.note(f"no built binary at {binary}")
@@ -262,6 +296,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         if (not args.only or g.stem in args.only)
         and (not args.group or g.stem in GROUPS[args.group])
     ]
+    if index:
+        mine = shard_of([g.stem for g in selected], index, count)
+        selected = [g for g in selected if g.stem in mine]
     if not selected:
         result.note("no guards found -- browser/tests/playwright/patches/ is empty or the filter matched nothing")
         result.finish(evidence.ERROR).save(args.evidence_dir)

@@ -31,7 +31,7 @@ def _api(runs, artifacts, pulls=None):
 def test_a_run_that_tested_mains_tree_is_carried(monkeypatch):
     monkeypatch.setenv("GITHUB_REPOSITORY", "daijro/camoucat")
     found, _ = carry.find(SHA, TREE, _api([5], {5: [f"tested-tree-{TREE}", "camoucat-dist", "results-build"]}))
-    assert found == carry.Carry(5, built=True)
+    assert found is None, "a pull request builds with ThinLTO, so main must build and test in full"
     found, _ = carry.find(SHA, TREE, _api([5], {5: [f"tested-tree-{TREE}", "camoucat-dist"]}))
     assert found == carry.Carry(5, built=False)
 
@@ -42,7 +42,7 @@ def test_a_built_run_is_recognised_by_its_per_attempt_results_name(monkeypatch):
     monkeypatch.setenv("GITHUB_REPOSITORY", "daijro/camoucat")
     tested = [f"tested-tree-{TREE}", "camoucat-dist"]
     found, _ = carry.find(SHA, TREE, _api([5], {5: tested + ["results-build-attempt2"]}))
-    assert found == carry.Carry(5, built=True)
+    assert found is None
     found, _ = carry.find(SHA, TREE, _api([5], {5: tested + ["results-build-tester-attempt1"]}))
     assert found == carry.Carry(5, built=False)
 

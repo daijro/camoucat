@@ -290,6 +290,26 @@ jobs:
         working-directory: browser
         run: python3 scripts/verify-fonts.py
 
+      - name: The Firefox version
+        id: version
+        run: sed -n 's/^version=//p' browser/upstream.sh | sed 's/^/version=/' >> "$GITHUB_OUTPUT"
+
+      - name: Restore ccache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.ccache
+          # The linux x86_64 one is the tests' own (tests.yml, build), so what
+          # they compiled is not compiled again.
+          key: ccache-${{ matrix.target }}-${{ matrix.arch }}-full-${{ steps.version.outputs.version }}-${{ hashFiles('browser/patches/**', 'browser/additions/**', 'browser/assets/*.mozconfig', 'browser/scripts/data/pgo-profiles.json') }}
+          restore-keys: |
+            ccache-${{ matrix.target }}-${{ matrix.arch }}-full-${{ steps.version.outputs.version }}-
+            ccache-${{ matrix.target }}-${{ matrix.arch }}-full-
+
+      - name: Set up ccache
+        run: |
+          ccache -M 2G && ccache -z
+          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+
       - name: Prepare the source tree
         # setup-minimal (which fetches the tarball) -> dir -> mozbootstrap, with
         # the two network-bound steps retried on transient failures, exactly as
@@ -300,10 +320,12 @@ jobs:
         # The command tests.yml's build job runs for linux x86_64
         # (ci/tribal-rules.yml: one-build-entry-point).
         env:
-          # Cap Rust parallelism to lower peak memory (avoids OOM/SIGTERM).
-          # Tune to taste: higher = faster but more RAM.
-          CARGO_BUILD_JOBS: "1"
+          # Below the core count, to keep peak memory down (OOM shows as
+          # SIGTERM). With a warm ccache Rust is most of the compiling.
+          CARGO_BUILD_JOBS: "3"
         run: python3 -m ci.run_build --target ${{ matrix.target }} --arch ${{ matrix.arch }}
+
+      - run: ccache -s
 
       - name: Upload artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -8,8 +8,9 @@ tree as an artifact (`tested-tree-<tree>`, tests.yml's resolve job); a push to
 main looks for a passing run of the merged pull request's head that recorded
 main's tree, and carries its results instead of re-running them.
 
-The run must still hold the browser it tested (`camoucat-dist`, kept three
-days): a browser the pull request run built is cached for main from it.
+A run that built its browser is never carried: it built with ThinLTO, and a
+release ships full LTO (browser/assets/base.mozconfig). The run must still hold
+the browser it tested (`camoucat-dist`, kept three days).
 
 The summary then takes the carried run's results with `--results`. A job
 re-run on the pull request uploads its results again, so the results only the
@@ -73,7 +74,10 @@ def find(sha: str, tree: str, get: Callable[[str], object]) -> tuple[Optional[Ca
             continue
         if "camoucat-dist" not in artifacts:
             return None, f"run {wf['id']} of #{pr['number']} tested this tree, but its browser has expired"
-        return Carry(wf["id"], any(BUILD_RESULTS.fullmatch(a) for a in artifacts)), f"run {wf['id']} of #{pr['number']} tested this tree"
+        if any(BUILD_RESULTS.fullmatch(a) for a in artifacts):
+            return None, (f"run {wf['id']} of #{pr['number']} tested this tree as a ThinLTO build; "
+                          "main builds and tests what a release ships")
+        return Carry(wf["id"], False), f"run {wf['id']} of #{pr['number']} tested this tree"
     return None, f"no passing run of #{pr['number']} tested this tree; main moved after it ran"
 
 

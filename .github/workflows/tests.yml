@@ -43,8 +43,7 @@ name: Tests
 #
 # A pull request that leaves the browser's sources alone never builds: there is
 # nothing new to compile, so it is tested against the published browser built
-# from them. Tier 2b waits on 2a so a browser that fails its guards does not
-# also burn six Playwright shards proving the same thing.
+# from them. Every suite starts as soon as there is a browser.
 #
 # A push to main that lands exactly the tree a passing pull request run tested
 # carries that run's results (ci/carry.py) instead of running them again.
@@ -132,7 +131,8 @@ jobs:
       browser_tag: ${{ steps.scope.outputs.browser_tag }}
       shard_matrix: ${{ steps.shards.outputs.matrix }}
       ubo: ${{ steps.ubo.outputs.pin }}
-      prebuilt_key: ${{ steps.prebuilt.outputs.key }}
+      prebuilt_key: ${{ steps.kind.outputs.key }}
+      lto: ${{ steps.kind.outputs.lto }}
       carried: ${{ steps.carry.outputs.run }}
     steps:
       - uses: actions/checkout@v4
@@ -212,6 +212,28 @@ jobs:
         # request's browser for main as main's own build would have.
         run: |
           echo "key=browser-${{ steps.versions.outputs.browser_version }}-${{ steps.versions.outputs.browser_release }}-native-$(python3 -m ci.browser_inputs --digest)" >> "$GITHUB_OUTPUT"
+
+      - name: Does main hold a full build of these sources?
+        id: full
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: camoucat-browser.tar.zst
+          key: ${{ steps.prebuilt.outputs.key }}
+          lookup-only: true
+
+      - name: Full or ThinLTO
+        id: kind
+        # A pull request builds with ThinLTO, whose link is much shorter. main
+        # builds and tests in full, so nothing is released that was only tested
+        # as a ThinLTO build.
+        run: |
+          key="${{ steps.prebuilt.outputs.key }}"
+          if [ "${{ github.event_name }}" = pull_request ] && [ "${{ steps.full.outputs.cache-hit }}" != true ]; then
+            echo "lto=thin" >> "$GITHUB_OUTPUT"; echo "key=$key-thin" >> "$GITHUB_OUTPUT"
+          else
+            echo "lto=full" >> "$GITHUB_OUTPUT"; echo "key=$key" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Does this change the browser?
         id: scope
@@ -377,6 +399,7 @@ jobs:
       # the PGO profile for BUILD_TARGET, and defaults to linux,x86_64 when it
       # is unset. multibuild.py sets the same value again before building.
       BUILD_TARGET: linux,x86_64
+      CAMOUCAT_LTO: ${{ needs.resolve.outputs.lto }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -387,7 +410,10 @@ jobs:
         id: prebuilt
         uses: actions/cache@v4
         with:
-          path: camoucat-dist.tar.zst
+          # Without the fonts and uBlock Origin, which are fetched by their own
+          # pins: 0.2 GB an entry rather than 1.7, in a cache of 10 GB for the
+          # whole repository.
+          path: camoucat-browser.tar.zst
           # Keyed on the COMPILED inputs only, so a Juggler JavaScript change
           # still hits: the .js files Juggler's moz.build packages are laid over the restored
           # browser below instead of relinking libxul to deliver them.
@@ -421,15 +447,17 @@ jobs:
           path: ~/.ccache
           # Keyed on the browser version, the patch set and the PGO profile, so a
           # pull request that does not touch them starts from a fully warm cache.
-          key: ccache-${{ needs.resolve.outputs.browser_version }}-${{ hashFiles('browser/patches/**', 'browser/additions/**', 'browser/assets/*.mozconfig', 'browser/scripts/data/pgo-profiles.json') }}
+          # A release's linux x86_64 build shares the full one. The two kinds of
+          # LTO compile to different objects, so each has its own.
+          key: ccache-linux-x86_64-${{ needs.resolve.outputs.lto }}-${{ needs.resolve.outputs.browser_version }}-${{ hashFiles('browser/patches/**', 'browser/additions/**', 'browser/assets/*.mozconfig', 'browser/scripts/data/pgo-profiles.json') }}
           restore-keys: |
-            ccache-${{ needs.resolve.outputs.browser_version }}-
-            ccache-
+            ccache-linux-x86_64-${{ needs.resolve.outputs.lto }}-${{ needs.resolve.outputs.browser_version }}-
+            ccache-linux-x86_64-${{ needs.resolve.outputs.lto }}-
 
       - name: Prepare the source tree
         if: steps.prebuilt.outputs.cache-hit != 'true'
         run: |
-          ccache -M 8G && ccache -z
+          ccache -M 2G && ccache -z
           echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
           # ci.run_prepare runs setup-minimal -> dir -> mozbootstrap, retrying
           # only the two that download things and only when the failure reads as
@@ -448,7 +476,7 @@ jobs:
         # The command a release's build job runs for each target: retarget,
         # build and package (ci/tribal-rules.yml: one-build-entry-point).
         env:
-          CARGO_BUILD_JOBS: "1"
+          CARGO_BUILD_JOBS: "3"
           CAMOUCAT_UBO: ${{ needs.resolve.outputs.ubo }}
         run: python3 -m ci.run_build
 
@@ -504,6 +532,7 @@ jobs:
           # It also defeats the check above: `[ -e ]` follows a symlink, so the
           # file looked present right up until it was unpacked somewhere else.
           tar -C "$(dirname "$src")" -chf - bin | zstd -3 -T0 -o camoucat-dist.tar.zst
+          tar -C "$(dirname "$src")" --exclude=bin/fonts --exclude=bin/addons/UBO -chf - bin | zstd -3 -T0 -o camoucat-browser.tar.zst
           ls -lh camoucat-dist.tar.zst
 
       # A restored browser still has to produce the `build` result, or the
@@ -527,19 +556,17 @@ jobs:
           set -euo pipefail
           command -v zstd >/dev/null 2>&1 || { bash ci/apt-update.sh -qq && sudo apt-get install -y zstd; }
           mkdir -p restored
-          zstd -d -c camoucat-dist.tar.zst | tar -C restored -xf -
+          zstd -d -c camoucat-browser.tar.zst | tar -C restored -xf -
+          make -C browser fonts-extract
+          bash browser/scripts/stage-fonts.sh --into restored/bin
           python3 -m ci.browser_inputs --overlay restored/bin
           # The cached browser bundles the uBO of the run that built it; this
           # run's replaces it.
           python3 browser/scripts/fetch-ubo.py stage restored/bin
-          test -f restored/bin/camoucat-bin || { echo "::error::restored artifact has no camoucat-bin"; exit 1; }
-          # Via a temporary name, not over the input. `zstd -o` refuses an
-          # existing destination ("already exists; stdin is an input - not
-          # proceeding") and exits 1, which failed every cache-hit build as soon
-          # as one actually hit. `mv` also means a repack that dies partway
-          # cannot leave a truncated archive where the restored one was.
-          tar -C restored -chf - bin | zstd -3 -T0 -o camoucat-dist.tar.zst.new
-          mv -f camoucat-dist.tar.zst.new camoucat-dist.tar.zst
+          for required in camoucat-bin fonts/groups.json fonts/LMW; do
+            [ -e "restored/bin/$required" ] || { echo "::error::the restored browser has no $required"; exit 1; }
+          done
+          tar -C restored -chf - bin | zstd -3 -T0 -o camoucat-dist.tar.zst
           rm -rf restored
 
       - name: Record that the browser was restored, not built
@@ -591,6 +618,47 @@ jobs:
 
 
   # ---------------------------------------------------------------------------
+  warm-thin:
+    name: Warm the pull requests' ccache
+    # main builds in full, pull requests with ThinLTO, and a pull request reads
+    # only main's caches and its own. Without this each one compiles from
+    # nothing. No job waits for it, and it tests nothing.
+    needs: [resolve, static]
+    if: needs.resolve.outputs.browser_changed == 'true' && needs.resolve.outputs.lto == 'full' && (github.event_name == 'push' || github.event_name == 'schedule')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    env:
+      BUILD_TARGET: linux,x86_64
+      CAMOUCAT_LTO: thin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-linux-x86_64-thin-${{ needs.resolve.outputs.browser_version }}-${{ hashFiles('browser/patches/**', 'browser/additions/**', 'browser/assets/*.mozconfig', 'browser/scripts/data/pgo-profiles.json') }}
+          restore-keys: |
+            ccache-linux-x86_64-thin-${{ needs.resolve.outputs.browser_version }}-
+      - uses: ./.github/actions/build-host
+        if: steps.ccache.outputs.cache-hit != 'true'
+        with:
+          target: linux
+          arch: x86_64
+          python-version: ${{ env.PYTHON_VERSION }}
+      - if: steps.ccache.outputs.cache-hit != 'true'
+        env:
+          CARGO_BUILD_JOBS: "3"
+        run: |
+          ccache -M 2G && ccache -z
+          export CCACHE_DIR="$HOME/.ccache"
+          python3 -m ci.run_prepare
+          python3 -m ci.run_build
+          ccache -s
+
   preflight:
     name: Preflight (${{ matrix.target }} ${{ matrix.arch }})
     # Tier 1, beside the build. A release builds five targets no pull request
@@ -646,13 +714,17 @@ jobs:
 
       - name: Restore ccache
         if: steps.passed.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
+        id: ccache
+        # Written only off pull requests (below): five targets for every pull
+        # request pushed main's caches out of the repository's 10 GB.
+        uses: actions/cache/restore@v4
         with:
           path: ~/.ccache
           key: ccache-preflight-${{ matrix.target }}-${{ matrix.arch }}-${{ needs.resolve.outputs.browser_version }}-${{ hashFiles('browser/patches/**', 'browser/additions/**', 'browser/assets/*.mozconfig', 'browser/scripts/data/pgo-profiles.json') }}
           restore-keys: |
             ccache-preflight-${{ matrix.target }}-${{ matrix.arch }}-${{ needs.resolve.outputs.browser_version }}-
             ccache-preflight-${{ matrix.target }}-${{ matrix.arch }}-
+            ccache-${{ matrix.target }}-${{ matrix.arch }}-full-
 
       - name: Prepare the source tree
         if: steps.passed.outputs.cache-hit != 'true'
@@ -667,6 +739,12 @@ jobs:
           python3 -m ci.run_build --target ${{ matrix.target }} --arch ${{ matrix.arch }} --preflight
           ccache -s
           touch preflight-passed
+
+      - if: steps.passed.outputs.cache-hit != 'true' && steps.ccache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
       - uses: actions/upload-artifact@v4
         if: always() && steps.passed.outputs.cache-hit != 'true'
@@ -759,10 +837,10 @@ jobs:
   # ---------------------------------------------------------------------------
   playwright:
     name: Playwright ${{ matrix.shard }}
-    # Tier 2b. Gated on 2a: a browser that fails its patch guards is broken, and
-    # six shards would take forty minutes to reach the same conclusion.
-    needs: [resolve, build, fetch-browser, patch-guards, build-tester]
-    if: always() && needs.patch-guards.result == 'success' && needs.build-tester.result == 'success'
+    # Beside the guards, not after them: waiting added their whole length to
+    # every run, to save runner time only on the runs that fail.
+    needs: [resolve, build, fetch-browser]
+    if: always() && (needs.build.result == 'success' || needs.fetch-browser.result == 'success')
     runs-on: ubuntu-24.04
     # A healthy shard is 5-9 minutes. At 120 a wedged shard sat on a runner for
     # two hours before anyone found out, four shards at a time -- which is also
@@ -815,7 +893,7 @@ jobs:
   # ---------------------------------------------------------------------------
   patch-guards:
     # Tier 2a: the cheap checks on a fresh browser. If these fail the browser is
-    # broken in an obvious way and tier 2b would only say so more slowly.
+    # broken in an obvious way.
     #
     # Whether the patches APPLY is the build's job; these check that what they
     # do still works. One leg per kind of guarantee (ci/run_patch_guards.py
@@ -829,9 +907,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {leg: spoofing, title: "Patch guards: spoofing"}
-          - {leg: automation, title: "Patch guards: automation"}
-          - {leg: parity, title: "Patch guards: stock parity"}
+          # ci/run_patch_guards.py SHARDS says how many parts a group has.
+          - {leg: spoofing, shard: 1/2, title: "Patch guards: spoofing 1/2"}
+          - {leg: spoofing, shard: 2/2, title: "Patch guards: spoofing 2/2"}
+          - {leg: automation, shard: 1/2, title: "Patch guards: automation 1/2"}
+          - {leg: automation, shard: 2/2, title: "Patch guards: automation 2/2"}
+          - {leg: parity, shard: 1/4, title: "Patch guards: stock parity 1/4"}
+          - {leg: parity, shard: 2/4, title: "Patch guards: stock parity 2/4"}
+          - {leg: parity, shard: 3/4, title: "Patch guards: stock parity 3/4"}
+          - {leg: parity, shard: 4/4, title: "Patch guards: stock parity 4/4"}
           - {leg: skiplist, title: "Skiplist audit"}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -859,7 +943,7 @@ jobs:
         # This image has GLX for Xvfb but not libEGL or the software rasterizer.
         run: bash ci/apt-update.sh -qq && sudo apt-get install -y --no-install-recommends xdotool x11-xkb-utils libegl1 libgles2 libgl1-mesa-dri
       - if: matrix.leg != 'skiplist'
-        run: xvfb-run -a python3 -m ci.run_patch_guards --group "${{ matrix.leg }}" --binary "$CAMOUCAT_BINARY"
+        run: xvfb-run -a python3 -m ci.run_patch_guards --group "${{ matrix.leg }}" --shard "${{ matrix.shard }}" --binary "$CAMOUCAT_BINARY"
       - name: Every skiplist entry is still failing
         if: matrix.leg == 'skiplist'
         # About two minutes: one fresh browser per entry, and a correct skiplist
@@ -877,7 +961,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: results-patch-guards-${{ matrix.leg }}-attempt${{ github.run_attempt }}
+          name: results-patch-guards-${{ matrix.leg }}-${{ strategy.job-index }}-attempt${{ github.run_attempt }}
           path: .ci-work/results/
           include-hidden-files: true
           if-no-files-found: warn
@@ -885,7 +969,7 @@ jobs:
   # ---------------------------------------------------------------------------
   build-tester:
     # Tier 2a: the cheap checks on a fresh browser. If these fail the browser is
-    # broken in an obvious way and tier 2b would only say so more slowly.
+    # broken in an obvious way.
     if: always() && (needs.build.result == 'success' || needs.fetch-browser.result == 'success')
     name: build-tester
     needs: [resolve, build, fetch-browser]
@@ -932,8 +1016,8 @@ jobs:
   # ---------------------------------------------------------------------------
   native:
     name: Leaks and context semantics
-    needs: [resolve, build, fetch-browser, patch-guards, build-tester]
-    if: always() && needs.patch-guards.result == 'success' && needs.build-tester.result == 'success'
+    needs: [resolve, build, fetch-browser]
+    if: always() && (needs.build.result == 'success' || needs.fetch-browser.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -984,11 +1068,10 @@ jobs:
     # tests in browser/tests/native/test_memory_growth.py in one process. Two
     # shards (ci.run_native --shard) keep it shorter than a Playwright shard, so
     # it runs on every pull request and is part of the merge gate.
-    needs: [resolve, build, fetch-browser, patch-guards, build-tester]
+    needs: [resolve, build, fetch-browser]
     if: >-
       always()
-      && needs.patch-guards.result == 'success'
-      && needs.build-tester.result == 'success'
+      && (needs.build.result == 'success' || needs.fetch-browser.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -1019,9 +1102,7 @@ jobs:
   carry-browser:
     name: Carry the pull request's browser
     # A carried run (resolve) tests nothing the pull request run already did.
-    # A browser the pull request run built is cached for main as main's own
-    # build would have, so the next pull request restores it instead of
-    # compiling.
+    # It only ever carries a browser that was fetched: main builds its own.
     needs: resolve
     if: needs.resolve.outputs.carried != ''
     runs-on: ubuntu-24.04
@@ -1038,11 +1119,6 @@ jobs:
           name: camoucat-dist
           path: camoucat-dist.tar.zst
           retention-days: 3
-      - if: needs.resolve.outputs.browser_changed == 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: camoucat-dist.tar.zst
-          key: ${{ needs.resolve.outputs.prebuilt_key }}
 
   # ---------------------------------------------------------------------------
   summary:
@@ -1095,7 +1171,7 @@ jobs:
           # summarize report "produced no result file" and fail the gate on
           # every pull request that did not touch the browser. Which is most of
           # them, and exactly the cheap path this pipeline advertises.
-          required="native_rules patch_guards_spoofing patch_guards_automation patch_guards_parity skiplist_audit build_tester playwright native_browser native_growth"
+          required="native_rules patch_guards_spoofing_1 patch_guards_spoofing_2 patch_guards_automation_1 patch_guards_automation_2 patch_guards_parity_1 patch_guards_parity_2 patch_guards_parity_3 patch_guards_parity_4 skiplist_audit build_tester playwright native_browser native_growth"
           if [ "${{ needs.resolve.outputs.browser_changed }}" = "true" ]; then
             required="$required build"
           fi

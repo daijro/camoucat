@@ -21,6 +21,7 @@ Run:
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
@@ -51,6 +52,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     result = evidence.GateResult(gate=gate)
     result.metrics.update(version=up.get("version"), release=up.get("release"),
                           target=f"{args.target}-{args.arch}")
+
+    # The source tree is named after the version and the release number, which
+    # differs between a pull request's build and the release of the same sources.
+    # These two make ccache treat both trees as one; without them every compile
+    # in a release missed (dom/quota: 7.9 s, then 0.01 s from the other tree).
+    tree = BROWSER_ROOT / f"camoucat-{up.get('version')}-{up.get('release')}"
+    os.environ.update(CCACHE_BASEDIR=str(tree), CCACHE_NOHASHDIR="1")
 
     cmd = [sys.executable, "multibuild.py", "--target", args.target, "--arch", args.arch]
     if args.preflight:

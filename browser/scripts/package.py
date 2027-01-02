@@ -161,19 +161,6 @@ def add_includes_to_package(package_file, includes, fonts, new_file, target, ver
         run(join(['7z', 'x', package_file, f'-o{temp_dir}']), exit_on_fail=False)
         # Delete package_file
         os.remove(package_file)
-        if package_file.endswith('.tar.xz'):
-            # Rerun on the tar file
-            package_tar = package_file[:-3]  # Remove ".xz"
-            return add_includes_to_package(
-                package_file=os.path.join(temp_dir, package_tar),
-                includes=includes,
-                fonts=fonts,
-                new_file=new_file,
-                target=target,
-                version=version,
-                src_dir=src_dir,
-            )
-
         if target == 'macos':
             # Move Camoucat/Camoucat.app -> Camoucat.app
             nightly_dir = os.path.join(temp_dir, 'Camoucat')
@@ -263,9 +250,10 @@ def add_includes_to_package(package_file, includes, fonts, new_file, target, ver
             elif os.path.exists(os.path.join(target_dir, path)):
                 os.remove(os.path.join(target_dir, path))
 
-        # Update package
+        # Update package. Not -mx=9: the fonts are most of the package and hardly
+        # compress, so it took 245 s where 5 takes 37 s, for a file 1% smaller.
         readable_by_all(temp_dir)
-        run(join(['7z', 'u', new_file, f'{temp_dir}/*', '-r', '-mx=9']))
+        run(join(['7z', 'u', new_file, f'{temp_dir}/*', '-r', '-mx=5']))
         unreadable = unreadable_entries(new_file)
         if unreadable:
             raise SystemExit(f'{new_file} has entries other users cannot read: {unreadable[:10]}')
@@ -294,7 +282,7 @@ def main():
     args = get_args()
 
     # Determine file extension based on OS
-    file_extensions = {'linux': 'tar.xz', 'macos': 'dmg', 'windows': 'zip'}
+    file_extensions = {'linux': 'tar', 'macos': 'dmg', 'windows': 'zip'}
     file_ext = file_extensions[args.os]
 
     # Build the package

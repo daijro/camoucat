@@ -8,8 +8,14 @@
 
 set -e
 
-version="$1"
-release="$2"
+# --into DIR: a browser directory that is not in a build tree.
+if [ "$1" = --into ]; then
+    into="$(realpath "$2")"
+    version=- release=-
+else
+    version="$1"
+    release="$2"
+fi
 if [ -z "$version" ] || [ -z "$release" ]; then
     echo "Usage: $0 <version> <release>" >&2
     exit 1
@@ -17,6 +23,7 @@ fi
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dist_bin="$repo_root/camoucat-$version-$release/obj-x86_64-pc-linux-gnu/dist/bin"
+dist_bin="${into:-$dist_bin}"
 
 if [ ! -d "$dist_bin" ]; then
     exit 0  # nothing built yet

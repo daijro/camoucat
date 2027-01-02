@@ -20,12 +20,12 @@ resolve ── static ─────────────── lint, tribal
 
 A push to `main` whose tree a passing pull request run already tested (nothing
 else merged in between) runs none of that again. `resolve` finds the run
-(`ci.carry`), `carry-browser` caches the browser it tested for `main` when that
-run built one, and `summary` reports the carried results, the newest of each
+(`ci.carry`), and `summary` reports the carried results, the newest of each
 from every attempt of the run (`ci.carry --results`). Each pull request
 run records the tree it tested as a `tested-tree-<tree>` artifact. A push that
-lands any other tree, or whose run's browser has expired (three days), is tested
-in full.
+lands any other tree, whose run built its browser (with ThinLTO; `main` and
+releases use full LTO), or whose run's browser has expired (three days), is
+tested in full.
 
 ## Jobs
 
@@ -39,7 +39,7 @@ in full.
 | `playwright` | `ci.run_playwright --shard i/6` | Upstream playwright-python's suite, plus [`browser/tests/playwright/camoucat/`](../browser/tests/playwright/camoucat/README.md) |
 | `native` | `ci.run_native --subset browser` | Leaks, context isolation, crash recovery ([below](#camoucats-own-suite)) |
 | `growth` | `ci.run_native --subset growth --shard i/2` | Memory growth, in two shards |
-| `carry-browser` | | A carried push to `main`: the pull request run's browser, cached for `main` when it was built |
+| `carry-browser` | | A carried push to `main`: passes on the browser the pull request run fetched |
 | `summary` | `ci.summarize` | Folds every result into one table and a pull request comment |
 | `gate` | | The required check, **`All tests passed`** |
 
@@ -294,8 +294,7 @@ Each tier gates the next, so a lint failure never reaches the build:
 |---|---|---|
 | 0 static | lint, self-tests, settled decisions | seconds |
 | 1 browser | build and five preflights (browser sources changed) or fetch (they did not) | minutes to hours |
-| 2a smoke | patch guards, skiplist audit, build-tester | about 15 min |
-| 2b full | Playwright × 6, native, growth × 7 | about 40 min |
+| 2 tests | patch guards × 8, skiplist audit, build-tester, Playwright × 6, native, growth × 2, all at once | about 12 min |
 | 3 gate | the required check | seconds |
 
 | Mechanism | Effect |
@@ -303,9 +302,11 @@ Each tier gates the next, so a lint failure never reaches the build:
 | **Fetch instead of build** | A pull request that does not touch browser sources tests the published release built from exactly this tree's sources (`ci.release paired`). With no such release, it builds. |
 | **Compiled-input cache** | The build cache is keyed on a hash of the compiled inputs only (`ci/browser_inputs.py`). On a hit the browser is restored and this branch's Juggler JavaScript and other resources, the files Juggler's `moz.build` lists in `FINAL_TARGET_FILES`, are laid over it. Everything else, including any new file type, counts as native and forces a build. |
 | **No partial restore** | That cache has no `restore-keys`: a partial match would hand the tests a browser built from different sources. A self-test checks the key covers every browser-affecting path. |
-| **Warm ccache** | Pushes to `main` that build, and a twice-weekly schedule, keep the ccache from being evicted; pull requests restore it. A carried push builds nothing, so it caches the pull request's browser under the compiled-input key instead. |
-| **Carried pushes** | A push to `main` that lands the tree its pull request run tested reuses that run's results ([above](#the-test-pipeline)). |
-| **PGO and LTO** | Every build uses Mozilla's PGO profile for the same Firefox and links libxul with cross-language LTO, as a release does ([`builds-are-optimized-like-stock`](tribal-rules.yml)). ccache caches the compiles, not that link, so a warm build still pays for it. |
+| **Warm ccache** | Pushes to `main` that build, and a twice-weekly schedule, save the ccache; pull requests restore it. |
+| **One ccache for tests and releases** | A release restores and saves the ccache of each target, and linux x86_64 shares the tests' own. `ci.run_build` sets `CCACHE_BASEDIR` and `CCACHE_NOHASHDIR`, because the source tree is named after the release number: without them a release misses on every file. |
+| **Small cache entries** | GitHub keeps 10 GB for the whole repository and evicts the rest. The cached browser leaves out the fonts and uBlock Origin (0.2 GB, not 1.7), which are staged again on a hit, and preflights on a pull request read their ccache without saving one. |
+| **Carried pushes** | A push to `main` that lands the tree its pull request run tested reuses that run's results ([above](#the-test-pipeline)), unless that run built a browser: then `main` builds and tests in full, and also warms the ThinLTO ccache for the next pull requests (`warm-thin`). |
+| **PGO and LTO** | Every build uses Mozilla's PGO profile for the same Firefox. `main` and releases link with stock's LTO mode ([`builds-are-optimized-like-stock`](tribal-rules.yml)); a pull request uses ThinLTO, because the full link takes 20-27 minutes on a hosted runner and no ccache helps with it. |
 | **Network retries only** | `ci.run_prepare` (`setup-minimal`, `dir`, `mozbootstrap`) retries only failures that read as transient network errors. A failed hunk or compile error fails at once. |
 
 Pushing to a branch cancels its running build (`cancel-in-progress`).

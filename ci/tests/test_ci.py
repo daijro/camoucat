@@ -538,6 +538,12 @@ def test_every_ci_work_upload_includes_hidden_files():
     assert not offenders, f"these upload .ci-work without include-hidden-files: {offenders}"
 
 
+def _guard_gates() -> list[str]:
+    from ci.run_patch_guards import SHARDS, gate_name
+
+    return [gate_name(group, i) for group, n in SHARDS.items() for i in range(1, n + 1)]
+
+
 def test_required_suites_are_names_a_runner_actually_writes():
     """Requiring a name nothing produces fails every run, forever.
 
@@ -551,7 +557,7 @@ def test_required_suites_are_names_a_runner_actually_writes():
 
     producible = {
         "build", "build_tester", "patch_guards",
-        "patch_guards_spoofing", "patch_guards_automation", "patch_guards_parity",
+        *_guard_gates(),
         "native", "native_rules", "native_browser", "native_growth",
         "playwright", "skiplist_audit",
     }
@@ -987,7 +993,7 @@ def test_the_browser_suites_are_required_either_way():
         assert {
             "native_rules", "skiplist_audit", "build_tester",
             "playwright", "native_browser", "native_growth",
-            "patch_guards_spoofing", "patch_guards_automation", "patch_guards_parity",
+            *_guard_gates(),
         } <= required, changed
 
 
@@ -1451,7 +1457,7 @@ def test_the_prebuilt_cache_has_no_restore_keys():
     """
     step = next(s for s in _build_job()["steps"] if s.get("id") == "prebuilt")
     assert "restore-keys" not in step["with"]
-    assert step["with"]["path"] == "camoucat-dist.tar.zst"
+    assert step["with"]["path"] == "camoucat-browser.tar.zst"
 
 
 # ---------------------------------------------------------------------------
@@ -1904,10 +1910,67 @@ def test_every_patch_guard_is_in_exactly_one_group():
 
 
 def test_the_patch_guard_matrix_runs_every_group():
-    from ci.run_patch_guards import GROUPS
+    from ci.run_patch_guards import GROUPS, SHARDS
 
-    legs = {leg["leg"] for leg in _jobs()["patch-guards"]["strategy"]["matrix"]["include"]}
-    assert legs == set(GROUPS) | {"skiplist"}
+    include = _jobs()["patch-guards"]["strategy"]["matrix"]["include"]
+    legs = {(leg["leg"], leg.get("shard")) for leg in include}
+    assert len(legs) == len(include)
+    assert legs == {(group, f"{i}/{SHARDS[group]}") for group in GROUPS
+                    for i in range(1, SHARDS[group] + 1)} | {("skiplist", None)}
+
+
+def test_the_shards_of_a_group_run_each_guard_once():
+    from ci.run_patch_guards import GROUPS, SHARDS, shard_of
+
+    assert set(SHARDS) == set(GROUPS)
+    for group, names in GROUPS.items():
+        parts = [shard_of(list(names), i, SHARDS[group]) for i in range(1, SHARDS[group] + 1)]
+        assert all(parts), f"{group} has an empty shard"
+        assert sorted(sum(parts, [])) == sorted(names)
+
+
+def test_a_release_and_the_tests_share_their_compiles():
+    """A release built all six targets without a compile cache, in a tree named
+    after its own number, so even the target the tests had just built was
+    compiled again (run 50792780996: 0% hits, up to 163 minutes a target)."""
+    import yaml
+
+    release = yaml.safe_load((WORKFLOW.parent / "release.yml").read_text(encoding="utf-8"))
+    def key(steps):
+        return next(s for s in steps if s.get("name") == "Restore ccache")["with"]["key"]
+    shared = key(release["jobs"]["build-browser"]["steps"])
+    for name, value in (("matrix.target", "linux"), ("matrix.arch", "x86_64"),
+                        ("steps.version.outputs.version", "V")):
+        shared = shared.replace("${{ %s }}" % name, value)
+    assert shared == key(_build_job()["steps"]).replace(
+        "${{ needs.resolve.outputs.browser_version }}", "V").replace("${{ needs.resolve.outputs.lto }}", "full")
+    source = (REPO_ROOT / "ci" / "run_build.py").read_text(encoding="utf-8")
+    assert "CCACHE_BASEDIR" in source and "CCACHE_NOHASHDIR" in source
+
+
+def test_only_a_pull_request_builds_with_thin_lto():
+    """What main tests and what a release ships is full LTO, as stock is."""
+    import yaml
+
+    text = (WORKFLOW.parent / "release.yml").read_text(encoding="utf-8")
+    assert "CAMOUCAT_LTO" not in text
+    steps = _jobs()["resolve"]["steps"]
+    kind = next(s for s in steps if s.get("id") == "kind")["run"]
+    assert '= pull_request ]' in kind and kind.count("lto=thin") == 1
+    # Its browser never lands under the key of a full one.
+    assert 'key=$key-thin' in kind
+    thin = [name for name, job in _jobs().items() if (job.get("env") or {}).get("CAMOUCAT_LTO") == "thin"]
+    assert thin == ["warm-thin"]
+    assert "upload-artifact" not in yaml.safe_dump(_jobs()["warm-thin"])
+
+
+def test_the_cached_browser_leaves_out_what_is_fetched_again():
+    """The fonts made each entry 1.7 GB, and the repository's cache holds 10."""
+    runs = " ".join(str(s.get("run", "")) for s in _build_job()["steps"])
+    packs = [line for line in runs.splitlines() if "-o camoucat-browser.tar.zst" in line]
+    assert len(packs) == 1
+    assert "--exclude=bin/fonts --exclude=bin/addons/UBO" in packs[0]
+    assert "stage-fonts.sh --into restored/bin" in runs
 
 
 def test_leftover_browsers_sees_content_processes(tmp_path):
